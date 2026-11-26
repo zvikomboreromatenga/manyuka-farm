@@ -230,6 +230,21 @@ test('egg selling price per crate over the last 30 days', () => {
   assert.equal(app.run(`eggPricePerCrate('table')`), 4.5);
 });
 
+// ─────────────────────────── Weekly summary ───────────────────────────
+test('weekly summary: admins get money figures, workers never do', () => {
+  setData({
+    eggs: baEggs({ 2: 40 }),
+    sales: [{ id: id(), date: ago(1), item: 'fertile_eggs', qty: 30, amount: 9, amount_paid: 5 }],
+    expenses: [{ id: id(), date: ago(3), category: 'feed', amount: 20 }],
+  });
+  const admin = app.run(`buildWeeklySummaryBody('${TODAY}', {role:'admin'})`);
+  const worker = app.run(`buildWeeklySummaryBody('${TODAY}', {role:'worker'})`);
+  assert.match(admin, /Money collected: \$5\.00/);
+  assert.match(admin, /Customers still owe: \$4\.00/);
+  assert.match(admin, /safe to incubate/);
+  assert.doesNotMatch(worker, /\$/);
+});
+
 // ─────────────────────────── Money ───────────────────────────
 test('monthly figures: invoiced, collected, owed, running costs and cash profit', () => {
   setData({

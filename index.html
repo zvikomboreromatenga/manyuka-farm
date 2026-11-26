@@ -3441,7 +3441,7 @@ async function _checkScheduledMessages(){
   if(dow===0 && (hh>14 || (hh===14&&mm>=30))){
     const already=(C.messages||[]).some(m=>m.sender_id==='system-weekly-summary'&&m.recipient_id===_currentUser.id&&gd(m)===zimToday);
     if(!already){
-      if(await _sendScheduled('system-weekly-summary','📅 Weekly Summary — '+fd(zimToday), buildWeeklySummaryBody(zimToday))) rMessages();
+      if(await _sendScheduled('system-weekly-summary','📅 Weekly Summary — '+fd(zimToday), buildWeeklySummaryBody(zimToday,_currentUser))) rMessages();
     }
   }
 
@@ -3537,7 +3537,7 @@ function addDays2(dateStr, n){
   return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 }
 
-function buildWeeklySummaryBody(zimToday){
+function buildWeeklySummaryBody(zimToday,user){
   const today=zimToday||todayS();
   const weekAgo=addDays2(today,-6);
   const inWeek=r=>gd(r)>=weekAgo&&gd(r)<=today;
@@ -3588,9 +3588,56 @@ function buildWeeklySummaryBody(zimToday){
   if(hatchesWeek.length){
     const hatched=hatchesWeek.reduce((s,r)=>s+(r.hatched||0),0);
     lines.push(`\n🐣 Chicks hatched: ${hatched}`);
+    hatchesWeek.filter(r=>!isCustBatch(r)&&r.egg_count).forEach(r=>lines.push(`  • ${batchName(r)}: ${r.hatched||0} of ${r.egg_count} eggs (${Math.round((r.hatched||0)/r.egg_count*100)}%)${r.eggs_age_avg!=null?` · eggs ${r.eggs_age_avg} days old when set`:''}`));
+  }
+
+  // ── Egg stock right now ──
+  try{
+    const st=stockBreeds().map(b=>({b,s:fertileStock(b)})).filter(x=>x.s.available>0);
+    if(st.length||tableStockTotal()>0){
+      lines.push('\n🥚 Egg stock now:');
+      st.forEach(({b,s})=>lines.push(`  • ${breedTitle(b)} fertile: ${s.available} — ${s.safe} safe to incubate${s.aged?`, ${s.aged} over ${EGG_TABLE_DAYS} days (move to table)`:''}`));
+      lines.push(`  • Table eggs: ${Math.max(0,tableStockTotal())}`);
+    }
+  }catch(e){}
+
+  // ── Money — admins only ──
+  if(user&&(user.role==='admin'||user.role==='main_admin')){
+    try{
+      const f=_farmStats(weekAgo,today), owed=(C.sales||[]).reduce((s,r)=>s+saleOwed(r),0);
+      lines.push('\n💵 Money this week:');
+      lines.push(`  • Sales: ${fm(f.invoiced)}`);
+      lines.push(`  • Money collected: ${fm(f.collected)}`);
+      lines.push(`  • Running costs: ${fm(f.opex)}${f.capex?` (plus ${fm(f.capex)} invested)`:''}`);
+      lines.push(`  • Cash profit: ${f.net<0?'−':''}${fm(Math.abs(f.net))}`);
+      if(owed>0.005) lines.push(`  • Customers still owe: ${fm(owed)} in total`);
+    }catch(e){}
   }
 
   return lines.join('\n');
+}
+// Share a summary message: WhatsApp (choose who to send it to) or a printable page (Save as PDF)
+// Weekly summaries can be sent by the phone's background worker, which leaves money out.
+// For admins, rebuild the full version (with money) from the app's data for that week.
+function summaryBody(m){
+  if(m&&m.sender_id==='system-weekly-summary'&&_currentUser&&(_currentUser.role==='admin'||_currentUser.role==='main_admin')){
+    try{ return buildWeeklySummaryBody(gd(m),_currentUser); }catch(e){}
+  }
+  return (m&&m.body)||'';
+}
+function shareSummary(msgId,how){
+  const m=(C.messages||[]).find(x=>x.id===msgId); if(!m) return;
+  const body=summaryBody(m), text=`*${m.subject||'Manyuka Farm summary'}*\n\n${body}`;
+  if(how==='wa'){ window.open(`https://wa.me/?text=${encodeURIComponent(text)}`,'_blank','noopener'); return; }
+  const w=window.open('','_blank'); if(!w){ toast('Allow pop-ups to save the PDF'); return; }
+  w.document.write(`<html><head><title>${escHtml(m.subject||'Summary')}</title><meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>body{font-family:Calibri,Arial,sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#1a1a1a;line-height:1.55;font-size:14px}
+    h1{font-size:19px;color:#24502f;margin:0 0 4px}.sub{color:#6b776d;font-size:12px;margin-bottom:14px}
+    .bar{background:#24502f;color:#fff;border:0;border-radius:6px;padding:9px 14px;font-size:14px;margin-bottom:14px}@media print{.bar{display:none}}</style></head>
+    <body><button class="bar" onclick="print()">Save as PDF / Print</button><h1>Manyuka Farm — ${escHtml(m.subject||'Summary')}</h1>
+    <div class="sub">Sent ${new Date(m.created_at||Date.now()).toLocaleString()}</div><div>${escHtml(body)}</div>
+    <script>setTimeout(()=>print(),400)<\/script></body></html>`);
+  w.document.close();
 }
 
 function generateFarmNotifs(){
@@ -16329,10 +16376,15 @@ async function openThread(threadId) {
         <button class="btn bsm" style="font-size:10px;background:var(--al);color:var(--a);border:none;cursor:pointer" onclick="sendDigestQuickReply('${m.id}','📅 Will adjust one or more due dates')">📅 Will adjust due date(s)</button>
         <button class="btn bsm" style="font-size:10px;background:var(--bg2);color:var(--mt);border:none;cursor:pointer" onclick="sendDigestQuickReply('${m.id}','🥚 Will log eggs now')">🥚 Will log eggs</button>
       </div>` : '';
+    const shareBtns = isDigest ? `
+      <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;max-width:90%">
+        <button class="btn bsm" style="font-size:10px;background:#E7F6EC;color:#1E7B3C;border:none;cursor:pointer" onclick="shareSummary('${m.id}','wa')">📤 Send to WhatsApp</button>
+        <button class="btn bsm" style="font-size:10px;background:var(--bg2);color:var(--tx,#333);border:none;cursor:pointer" onclick="shareSummary('${m.id}','pdf')">🖨️ Save as PDF</button>
+      </div>` : '';
     return `<div style="display:flex;flex-direction:column;align-items:${align};margin-bottom:10px">
       <div style="font-size:10px;color:${labelColor};font-weight:700;margin-bottom:2px">${isMe ? 'You' : escHtml(m.sender_name)} · ${fdt(m.created_at)}</div>
-      <div style="background:${bg};border-radius:10px;padding:9px 12px;max-width:90%;font-size:13px;line-height:1.5">${escHtml(m.body)}</div>
-      ${quickReplies}
+      <div style="background:${bg};border-radius:10px;padding:9px 12px;max-width:90%;font-size:13px;line-height:1.5">${escHtml(isDigest?summaryBody(m):m.body)}</div>
+      ${shareBtns}${quickReplies}
     </div>`;
   }).join('');
   // Scroll to bottom
