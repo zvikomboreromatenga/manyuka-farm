@@ -84,6 +84,19 @@ test('fertile stock: picks saved as text are read too; picks beyond what is left
   assert.equal(s.available, 25);
 });
 
+test('fertile stock: sales with picked days come off those days; sales without picks take the oldest', () => {
+  setData({
+    eggs: baEggs({ 0: 30, 5: 30, 12: 30 }),
+    sales: [
+      { id: id(), date: ago(0), item: 'fertile_eggs', qty: 24, amount: 24, egg_picks: [{ d: ago(0), n: 24 }] },
+      { id: id(), date: ago(0), item: 'fertile_eggs', qty: 10, amount: 10 }],
+  });
+  const s = call(`fertileStock('${BA}')`);
+  assert.deepEqual(s.cohorts.map(c => [c.age, c.count]), [[12, 20], [5, 30], [0, 6]]);
+  assert.equal(s.sold, 34);
+  assert.equal(s.available, 90 - 34);
+});
+
 test('fertile stock: 10-day cutoff — safe, too old, and turning too old tomorrow', () => {
   setData({ eggs: baEggs({ 0: 5, 7: 6, 10: 7, 11: 8, 20: 9 }) });
   const s = call(`fertileStock('${BA}')`);

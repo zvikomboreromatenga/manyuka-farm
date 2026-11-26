@@ -1897,6 +1897,7 @@ body.worker .tbar .tgrid { grid-template-columns: repeat(2,1fr) !important; }
   <div id="odn-src" style="display:none">
     <div class="fg"><label id="odn-src-lbl">From</label><select id="odn-src-sel" onchange="onOrderDoneSrc()"></select></div>
     <div class="fg" id="odn-animal-wrap" style="display:none"><label>Which animals</label><select id="odn-animal" onchange="updOrderDone()"></select></div>
+    <div id="odn-picks" style="display:none;background:var(--bg2,#f6f6f2);border:1px solid var(--bd);border-radius:8px;padding:8px 10px;margin-bottom:10px"></div>
   </div>
   <div class="fr">
     <div class="fg"><label>Paid Now ($)</label><input type="number" id="odn-paid" step="0.01" min="0" placeholder="Blank = paid in full" oninput="updOrderDone()"></div>
@@ -3053,7 +3054,7 @@ async function api(method,table,body,filter='',hdrOverride=null){
 // Column whitelists per table — only send columns that exist in Supabase
 const TABLE_COLS={
   orders:['id','date','created_at','customer','contact','item','qty','price','due_date','notes','status','order_type','breed','unit_price','deposit','amount_paid','batch_id','sale_id','created_by','customer_id'],
-  sales:['id','date','created_at','item','qty','amount','buyer','notes','payment_method','created_by','amount_paid','balance_paid_date','fully_paid','payment_due_date','batch_id','flock_id','order_id','herd_id','planting_id','customer_id','egg_breed'],
+  sales:['id','date','created_at','item','qty','amount','buyer','notes','payment_method','created_by','amount_paid','balance_paid_date','fully_paid','payment_due_date','batch_id','flock_id','order_id','herd_id','planting_id','customer_id','egg_breed','egg_picks'],
   expenses:['id','date','created_at','category','amount','vendor','description','payment_method','created_by','planting_id','feed_product','feed_bags','feed_bag_kg','enterprise'],
   notes:['id','date','created_at','title','body','tag','created_by','reminder_date'],
   eggs:['id','date','created_at','count','notes','room_a','room_b','hatchery','table_eggs','brk_hatchery','brk_table','brk_general','created_by'],
@@ -3125,7 +3126,7 @@ async function push(table,record){
   }
 }
 // Columns added after launch — if Supabase doesn't have them yet, the record is saved without them
-const OPTIONAL_COLS={incubator:['egg_picks']};
+const OPTIONAL_COLS={incubator:['egg_picks'],sales:['egg_picks']};
 // upsert replaced above
 // ── Delete with confirmation and reason logging ──
 let _pendingDel={table:null,id:null,label:null};
@@ -5398,6 +5399,8 @@ async function saveSale(){
       payment_due_date:paymentDueDate,
       balance_paid_date:null};
     if((item==='chicks'||item==='live_birds'||item==='produce'||item==='fertile_eggs')&&!_attachSaleSource(rec,item)) return;
+    if(item==='fertile_eggs'){ const pk=await _pickerCheck('s-picks',eggs,'sell'); if(pk===null) return; if(pk.length) rec.egg_picks=pk;
+      const sp=document.getElementById('s-picks'); sp.dataset.key=''; sp.dataset.manual=''; }
     document.getElementById('sq').value='1';
     document.getElementById('s-uprice').value='';
     document.getElementById('sa').value='0';
@@ -8006,6 +8009,7 @@ function openOrderDone(id){
   updOrderDone(); om('mOrderDone');
 }
 function _fillOrderDoneSrc(o){
+  { const op=document.getElementById('odn-picks'); if(op){ op.dataset.key=''; op.dataset.manual=''; } }
   const wrap=document.getElementById('odn-src'),sel=document.getElementById('odn-src-sel');
   const aw=document.getElementById('odn-animal-wrap'),an=document.getElementById('odn-animal');
   aw.style.display='none'; an.innerHTML='';
@@ -8045,7 +8049,8 @@ function updOrderDone(){
   const lines=[`${egg?fEggs(Math.round(q)):q+' '+(ITEM_LABELS[o.item]||o.item).toLowerCase()} · <b>${fm(amt)}</b>${egg&&q?` (${fm(amt/q*CRATE)}/crate)`:''}`];
   lines.push(bal>0.005?`Paid now ${fm(paid)} · <b style="color:var(--c)">${fm(bal)} still owed</b> — shows under Sales → Outstanding`:`<b style="color:var(--g)">Paid in full</b>`);
   if(egg&&q!==o.qty) lines.push(`Ordered ${fEggs(o.qty)} — recording ${q<o.qty?'fewer':'more'} than ordered`);
-  if(o.item==='fertile_eggs'){ const b=document.getElementById('odn-src-sel').value||BA,s=fertileStock(b); if(q>s.available) lines.push(`⚠️ Only ${s.available} ${breedTitle(b)} fertile eggs in store`); }
+  if(o.item==='fertile_eggs'){ const b=document.getElementById('odn-src-sel').value||BA,s=fertileStock(b); if(q>s.available) lines.push(`⚠️ Only ${s.available} ${breedTitle(b)} fertile eggs in store`);
+    _pickerSync('odn-picks',b,Math.round(q)); } else _pickerSync('odn-picks',null,0);
   if(o.item==='table_eggs'&&q>tableStockTotal()) lines.push(`⚠️ Only ${tableStockTotal()} table eggs in store`);
   document.getElementById('odn-sum').innerHTML=lines.join('<br>');
 }
@@ -8065,7 +8070,9 @@ async function saveOrderDone(){
     notes:`Order of ${fd(o.date)} completed: ${_orderWhat(o)}${o.notes?' · '+o.notes:''}`};
   const extra=[];
   if(item==='fertile_eggs'){ if(src&&src!==BA) sale.egg_breed=src;
-    const s=fertileStock(src||BA); if(q>s.available&&!await uiConfirm(`Only ${s.available} ${breedTitle(src||BA)} fertile eggs are in store. Record the sale anyway?`)) return; }
+    const s=fertileStock(src||BA); if(q>s.available&&!await uiConfirm(`Only ${s.available} ${breedTitle(src||BA)} fertile eggs are in store. Record the sale anyway?`)) return;
+    const pk=await _pickerCheck('odn-picks',q,'sell'); if(pk===null) return; if(pk.length) sale.egg_picks=pk;
+    const op=document.getElementById('odn-picks'); op.dataset.key=''; op.dataset.manual=''; }
   if(item==='table_eggs'&&q>tableStockTotal()&&!await uiConfirm(`Only ${tableStockTotal()} table eggs are in store. Record the sale anyway?`)) return;
   if(item==='live_birds'&&src){ const f=(C.flocks||[]).find(x=>x.id===src),n=flockStats(f).count; if(q>n){toast(`Only ${n} birds in ${f.name}`);return;} sale.flock_id=src; }
   if(item==='produce'&&src) sale.planting_id=src;
@@ -9056,6 +9063,7 @@ function setSaleEggMode(prefix, mode){
   calcSaleAmt(prefix);
 }
 function calcSaleAmt(prefix){
+  if(prefix==='s') setTimeout(_salePicksForm,0);   // keep the collection-day picker in step with the quantity
   const _si=prefix==='s'&&document.getElementById('si');
   const _nonEgg=_si&&_si.value!=='fertile_eggs'&&_si.value!=='table_eggs';
   const mode = _nonEgg?'plain':(document.getElementById(prefix+'-sell-mode')&&document.getElementById(prefix+'-sell-mode').value);
@@ -11310,6 +11318,7 @@ function _onSaleSrc(item){
   updSaleSrcInfo();
 }
 function updSaleSrcInfo(){
+  try{ _salePicksForm(); }catch(e){}
   const info=document.getElementById('s-src-info'); if(!info) return;
   const item=document.getElementById('si').value,v=document.getElementById('s-src').value;
   if(!v){info.textContent='';return;}
@@ -11327,7 +11336,7 @@ function _attachSaleSource(rec,item){
     if(rec.qty>s.available){toast(`Only ${s.available} chicks available in that batch`);return false;}
     rec.batch_id=v; return true;
   }
-  if(item==='fertile_eggs'){ if(v&&v!==BA) rec.egg_breed=v; return true; }
+  if(item==='fertile_eggs'){ if(v&&v!==BA) rec.egg_breed=v; return true; }   // picked days are checked in saveSale
   if(item==='produce'){
     if(!v){ if((C.plantings||[]).some(p=>plantingStage(p)!=='finished')){toast('Choose which planting this produce came from');return false;} return true; }
     rec.planting_id=v; return true;
@@ -12919,12 +12928,12 @@ function _fertileStockRaw(breed){
   // exactly those days. Everything else (sales, breakages, moves to table, older
   // batches) takes the oldest eggs first.
   const td=todayS(),cnt=new Map(coh.map(c=>[c.date,c.count]));
-  let used=sold+broken+transferred;
-  (C.incubator||[]).filter(r=>r.egg_source==='stock'&&breedOf(r)===breed).forEach(r=>{
-    const picks=_incPicks(r); let picked=0;
-    picks.forEach(p=>{ const have=cnt.get(p.d)||0,t=Math.min(have,p.n); cnt.set(p.d,have-t); picked+=t; });
-    used+=Math.max(0,(r.egg_count||0)-picked);
-  });
+  let used=broken+transferred;
+  const takePicks=(r,total)=>{ let picked=0;
+    _incPicks(r).forEach(p=>{ const have=cnt.get(p.d)||0,t=Math.min(have,p.n); cnt.set(p.d,have-t); picked+=t; });
+    used+=Math.max(0,total-picked); };
+  (C.sales||[]).filter(s=>s.item==='fertile_eggs'&&_saleBreed(s)===breed).forEach(s=>takePicks(s,s.qty||0));
+  (C.incubator||[]).filter(r=>r.egg_source==='stock'&&breedOf(r)===breed).forEach(r=>takePicks(r,r.egg_count||0));
   const left=[];
   coh.forEach(c=>{ let n=cnt.get(c.date)||0; const u=Math.min(used,n); n-=u; used-=u; if(n>0) left.push({date:c.date,count:n,age:pDays(c.date,td)}); });
   const tot=pSum(left,'count');
@@ -13423,6 +13432,70 @@ function updIncSource(){
     (age!=null?`<br>${pSumN?'Eggs picked':'Eggs in store'} average <b>${age} days</b> old${old?` — ⚠️ older than ${EGG_OLD_DAYS} days, expect a lower hatch rate`:''}`:'')+
     (over?`<br><b>⚠️ Only ${s.available} in store</b> — reduce the number, or choose "Bought in"`:'');
 }
+// ── Fertile egg sales: which collection days the eggs come from ──
+// Filled with the freshest eggs to match the quantity; changing any day's number stops the auto-fill.
+function _saleEggs(){
+  const mode=(document.getElementById('s-sell-mode')||{value:'egg'}).value,q=parseInt(document.getElementById('sq').value)||0;
+  if(mode==='crate') return q*CRATE;
+  if(mode==='unit') return q*(parseInt((document.getElementById('s-eggs-per-unit')||{}).value)||1);
+  return q;
+}
+function _salePicksForm(){
+  const si=document.getElementById('si'); if(!si) return;
+  if(si.value!=='fertile_eggs'){ _pickerSync('s-picks',null,0); return; }
+  const wrap=document.getElementById('sale-src-opts'),v=document.getElementById('s-src').value;
+  _pickerSync('s-picks',(wrap&&wrap.style.display!=='none'&&v)?v:BA,_saleEggs());
+}
+function _pickerSync(elId,breed,need){
+  const el=document.getElementById(elId); if(!el) return;
+  const s=breed?fertileStock(breed):null;
+  if(!s||!s.cohorts.length){ el.style.display='none'; el.innerHTML=''; el.dataset.key=''; return; }
+  el.style.display='block'; el.dataset.need=String(need);
+  if(el.dataset.key!==breed){
+    el.dataset.key=breed; el.dataset.manual=''; el.dataset.filled='';
+    const rows=[...s.cohorts].reverse().map(c=>{ const t=eggAgeTag(c.age);
+      return `<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--bd)">
+        <div style="flex:1;font-size:12px;line-height:1.3"><b>${_dayName(c)}</b> <span style="color:var(--mt)">· ${c.age} day${c.age!==1?'s':''} · ${c.count} left</span><br>
+          <span style="font-size:10px;font-weight:700;color:${t.color}">${t.icon} ${t.txt}</span></div>
+        <input type="number" class="egg-pick" data-d="${c.date}" data-max="${c.count}" data-age="${c.age}" min="0" max="${c.count}" placeholder="0" inputmode="numeric" style="width:76px" oninput="_pickerEdited('${elId}')"></div>`; }).join('');
+    el.innerHTML=`<div style="font-size:12px;font-weight:700;margin-bottom:2px">📅 Which days are these eggs from?</div>
+      <div style="font-size:10px;color:var(--mt);margin-bottom:4px">Filled in with the freshest eggs — change the numbers if you packed others.</div>${rows}
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:6px"><span class="pick-sum" style="font-size:12px"></span>
+      <button type="button" class="btn bs bsm" style="white-space:nowrap" onclick="_pickerFresh('${elId}')">Fill freshest first</button></div>`;
+  }
+  if(!el.dataset.manual&&el.dataset.filled!==String(need)) _pickerFill(el,breed,need);
+  _pickerSummary(el);
+}
+function _pickerFill(el,breed,need){
+  const m=new Map(freshestPicks(breed,need).map(x=>[x.d,x.n]));
+  el.querySelectorAll('.egg-pick').forEach(i=>{ i.value=m.get(i.dataset.d)||''; });
+  el.dataset.filled=String(need);
+}
+function _pickerFresh(elId){ const el=document.getElementById(elId); el.dataset.manual=''; _pickerFill(el,el.dataset.key,+el.dataset.need||0); _pickerSummary(el); }
+function _pickerEdited(elId){ const el=document.getElementById(elId); el.dataset.manual='1'; _pickerSummary(el); }
+function _pickerRead(el){
+  if(!el||el.style.display==='none') return [];
+  return [...el.querySelectorAll('.egg-pick')].map(i=>({d:i.dataset.d,n:Math.max(0,Math.round(+i.value||0)),max:+i.dataset.max,age:+i.dataset.age})).filter(x=>x.n>0);
+}
+function _pickerSummary(el){
+  const box=el.querySelector('.pick-sum'); if(!box) return;
+  const p=_pickerRead(el),sum=p.reduce((a,x)=>a+x.n,0),need=+el.dataset.need||0;
+  if(!sum){ box.innerHTML='<span style="color:var(--mt)">No days picked</span>'; return; }
+  const avg=Math.round(p.reduce((a,x)=>a+x.n*x.age,0)/sum*10)/10,old=p.filter(x=>x.age>EGG_TABLE_DAYS).reduce((a,x)=>a+x.n,0),over=p.filter(x=>x.n>x.max).length;
+  box.innerHTML=`Picked <b>${sum}</b> · avg <b>${avg}d</b>`+(old?` · <b style="color:var(--c)">${old} too old</b>`:'')+
+    (over?` · <b style="color:var(--c)">more than is left on ${over} day${over>1?'s':''}</b>`:'')+(need&&need!==sum?` · <b style="color:var(--c)">quantity is ${need}</b>`:'');
+}
+// On save: the picked days, [] when there is no picker, or null to stop (with a message)
+async function _pickerCheck(elId,qty,verb){
+  const el=document.getElementById(elId),p=_pickerRead(el); if(!el||el.style.display==='none'||!p.length) return [];
+  const sum=p.reduce((a,x)=>a+x.n,0);
+  if(sum!==qty){ toast(`The days picked add up to ${sum} eggs but the quantity is ${qty} — make them match`,5000); return null; }
+  const over=p.find(x=>x.n>x.max); if(over){ toast(`Only ${over.max} eggs are left from ${fd(over.d)}`,4500); return null; }
+  const old=p.filter(x=>x.age>EGG_TABLE_DAYS).reduce((a,x)=>a+x.n,0);
+  if(old&&!await uiConfirm(`${old} of these eggs are over ${EGG_TABLE_DAYS} days old and will likely hatch poorly — they are better sold as table eggs.\n\n${verb==='sell'?'Sell them as fertile eggs anyway?':'Use them anyway?'}`)) return null;
+  return p.map(x=>({d:x.d,n:x.n}));
+}
+
 // ── Incubator: choose which collection days the eggs were picked from ──
 function _dayName(c){ return c.age===0?'Today':c.age===1?'Yesterday':fd(c.date).replace(/, \d{4}$/,''); }
 function _renderIncPicks(breed){
@@ -15936,6 +16009,7 @@ function _warnSchema(table,col){
     <div class="fg"><label id="s-src-lbl">From Batch</label><select id="s-src" onchange="updSaleSrcInfo()"></select></div>
     <div id="s-src-info" style="font-size:11px;color:var(--mt);margin:-4px 0 8px"></div>
   </div>
+  <div id="s-picks" style="display:none;background:var(--bg2,#f6f6f2);border:1px solid var(--bd);border-radius:8px;padding:8px 10px;margin-bottom:10px"></div>
   <!-- Goat type selector (shown only for goat sales) -->
   <div id="sale-goat-opts" style="display:none">
     <div class="fg"><label>Goat Type Sold</label>
