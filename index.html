@@ -11068,6 +11068,11 @@ async function markCollected(id){
 }
 
 // ════════ CHICK BATCHES VIEW ════════
+function _chickFeedLine(b){
+  if(_isWorker()) return '';
+  const f=chickFeedCost(b); if(!f||!f.kg) return '';
+  return `<div class="mf-money" style="font-size:11px;margin-top:4px;background:var(--gl);border-radius:6px;padding:5px 8px">🌾 Feed so far ≈ <b>${Math.round(f.kg)} kg</b>${f.cost!=null?` · <b>${fm(f.cost)}</b>${f.perChick!=null?` · <b>${fm(f.perChick)}</b> per chick on hand`:''}`:' · add feed purchases with bag counts to see the cost'}${f.cost!=null&&!f.allPriced?' <span style="color:var(--mt)">(some feed has no price yet)</span>':''}</div>`;
+}
 function rChicks(){
   const el=document.getElementById('chickBatches'),elUp=document.getElementById('chickUpcoming'),elOld=document.getElementById('chickFinished');
   if(!el) return;
@@ -11101,6 +11106,7 @@ function rChicks(){
         <div><b style="color:var(--c)">${s.died}</b><span>Died</span></div>
       </div>
       ${s.moved?`<div style="font-size:11px;color:var(--mt);margin-top:4px">${s.moved} moved to flocks</div>`:''}
+      ${_chickFeedLine(b)}
       ${s.reserved>s.current?`<div style="font-size:11px;color:var(--c);font-weight:700;margin-top:4px">⚠️ ${s.reserved-s.current} short for reserved orders</div>`:''}
       ${orderLines(b)}
       ${_chickVaccLine(b)}
@@ -13079,7 +13085,7 @@ function rEggStock(){
     </div>`;
   }).join('');
   const t=tableStockTotal();
-  el.innerHTML=cards+`<div class="icard"><div style="display:flex;justify-content:space-between"><div><div style="font-weight:700;font-size:14px">🍳 Table eggs (all flocks)</div>
+  el.innerHTML=cards+_eggCostCard()+`<div class="icard"><div style="display:flex;justify-content:space-between"><div><div style="font-weight:700;font-size:14px">🍳 Table eggs (all flocks)</div>
     <div class="rm">BA table-grade + Layers + other flocks${tableStockExtra()?' + candled eggs kept':''}</div></div>
     <div style="text-align:right"><div style="font-size:24px;font-weight:700;font-family:var(--fh);color:var(--t)">${t}</div><div style="font-size:10px;color:var(--mt)">${fCr(Math.max(0,t))}</div></div></div></div>
     ${!_isWorker()?`<button class="btn bs bsm" style="margin-top:6px" onclick="openEggFix()">⚖️ Set stock to my count</button>${_tableReset()&&_fixCounted(_tableReset())!=null?`<div style="font-size:11px;color:var(--mt);margin-top:4px">Last counted ${fd(gd(_tableReset()))}: ${_fixCounted(_tableReset())} eggs</div>`:''}`:''}
@@ -13311,12 +13317,48 @@ function rFeed(){
   <div class="rl">${grpRows||'<div class="empty"><div class="ei">🍽️</div><p>No feeding groups</p></div>'}</div>`;
 }
 function _feedCostPerEgg(g){
+  const x=feedCostPerEggNum(g); if(!x) return null;
+  return `feed $${x.perEgg.toFixed(3)}/egg · ${fm(x.perEgg*30)}/crate`;
+}
+// Feed cost per egg for a laying group over the last 30 days: birds × grams/day × price per kg ÷ eggs collected
+function feedCostPerEggNum(g){
   const key=g.target==='flock'?g.target_id:g.target;
   const L=_layGroup(key); if(!L) return null;
   const td=todayS(); let eggs=0; for(let i=0;i<30;i++){ eggs+=L.m.get(addDays(td,-i))||0; }
   const s=feedStock(g.feed_product); if(!s||!s.costKg||!eggs) return null;
   const cost=feedTargetCount(g)*(pNum(g.grams)||0)/1000*30*s.costKg;
-  return `feed ${fm(cost/eggs)}/egg · ${fm(cost/eggs*30)}/crate`;
+  return {key,label:L.label||key,eggs,cost,perEgg:cost/eggs};
+}
+// Average selling price per crate over the last 30 days (null if nothing sold)
+function eggPricePerCrate(kind,breed){
+  const from=addDays(todayS(),-29),inR=r=>gd(r)>=from;
+  const rows=kind==='fertile'?(C.sales||[]).filter(r=>r.item==='fertile_eggs'&&inR(r)&&(!breed||_saleBreed(r)===breed))
+    :[...(C.sales||[]).filter(r=>(r.item==='table_eggs'||r.item==='eggs')&&inR(r)),...(C.layer_sales||[]).filter(inR)];
+  const q=pSum(rows,'qty'); return q?pSum(rows,'amount')/q*CRATE:null;
+}
+// Estimated feed eaten by one chick batch from hatch to today, day by day, using the
+// chick feeding group's scale and the number of chicks alive on each day
+function chickFeedCost(b){
+  return _getCached('chickfeed:'+b.id,()=>{
+    const gs=(C.feed_groups||[]).filter(x=>x.target==='chicks'), g=gs.find(x=>x.is_active!==false)||gs[0];
+    const hd=hatchedOn(b), td=todayS(), start=b.hatched||0;
+    if(!g||!hd||hd>td||!start) return null;
+    const id=String(b.id), out=[
+      ...(C.sales||[]).filter(r=>String(r.batch_id)===id).map(r=>[gd(r),pNum(r.qty)||0]),
+      ...(C.bird_mortality||[]).filter(r=>String(r.batch_id)===id).map(r=>[gd(r),pNum(r.count)||0]),
+      ...(C.flock_moves||[]).filter(r=>String(r.batch_id)===id).map(r=>[gd(r),pNum(r.count)||0])].sort((a,b)=>a[0].localeCompare(b[0]));
+    const scale=_chickScale(g), sw=g.switch_week||6, kg={}; let gone=0, k=0;
+    for(let d=hd,i=0; d<=td&&i<400; d=addDays(d,1),i++){
+      while(k<out.length&&out[k][0]<=d) gone+=out[k++][1];
+      const alive=Math.max(0,start-gone); if(!alive) continue;
+      const wk=Math.floor(i/7), p=wk<sw?g.feed_product:(g.feed_product2||g.feed_product);
+      kg[p]=(kg[p]||0)+alive*scale[Math.min(wk,scale.length-1)]/1000;
+    }
+    let cost=0, priced=0, totalKg=0;
+    Object.entries(kg).forEach(([p,v])=>{ totalKg+=v; const pr=_feedPriceKg(p,hd,td); if(pr!=null){ cost+=v*pr; priced+=v; } });
+    const now=chickStats(b).current;
+    return {kg:totalKg, cost:priced?cost:null, allPriced:priced>=totalKg-1e-9, perChick:priced&&now?cost/now:null};
+  });
 }
 const FEED_SUGGEST={ba:['breeders_mash',130],layer:['layers_mash',120],flock:['layers_mash',120],goats:['goat_supp',250],pig:['pig_grower',2000],cattle:['cattle_lick',500]};
 function openFeedGroup(id){
@@ -13749,6 +13791,22 @@ function _frostLine(p,st){
     <a href="#" style="color:var(--p);margin-left:4px" onclick="askAssistant(${JSON.stringify(`A low of ${f.min}°C is forecast. How do I protect my ${p.crop} (${st}) from frost tonight?`).replace(/"/g,'&quot;')});return false">🩺 Ask</a></div>`;
 }
 
+// What a crate costs to produce in feed vs what it sells for (last 30 days)
+function _eggCostCard(){
+  if(_isWorker()) return '';
+  const rows=activeFeedGroups().filter(g=>g.target==='ba'||g.target==='layer'||g.target==='flock').map(g=>({g,x:feedCostPerEggNum(g)})).filter(r=>r.x);
+  if(!rows.length) return '';
+  const tablePrice=eggPricePerCrate('table');
+  const vs=(price,cost,what)=>price==null?'':`<div style="font-size:11px;margin-top:2px">${what} sell for <b>${fm(price)}</b>/crate → <b style="color:${price-cost>=0?'var(--g)':'var(--c)'}">${price-cost>=0?'+':'−'}${fm(Math.abs(price-cost))}</b> after feed</div>`;
+  return `<div class="icard mf-money"><div style="font-weight:700;font-size:14px">🌾 Feed cost to produce eggs</div>
+    <div class="rm">Last 30 days · feed eaten (birds × grams a day × price paid) ÷ eggs collected</div>
+    ${rows.map(({g,x})=>{ const crate=x.perEgg*CRATE, breed=g.target==='ba'?BA:g.target==='flock'?canonBreed(((C.flocks||[]).find(f=>f.id===g.target_id)||{}).breed||''):null;
+      const fert=breed?eggPricePerCrate('fertile',breed):null;
+      return `<div style="border-top:1px solid var(--bd);margin-top:6px;padding-top:6px">
+        <div style="display:flex;justify-content:space-between;font-size:12px"><b>${pEsc(x.label)}</b><span><b>$${x.perEgg.toFixed(3)}</b>/egg · <b>${fm(crate)}</b>/crate</span></div>
+        ${vs(fert,crate,'Fertile eggs')}${vs(tablePrice,crate,'Table eggs')}</div>`; }).join('')}
+    <div style="font-size:10px;color:var(--mt);margin-top:6px">Feed only — labour, vaccines and other costs are not included.</div></div>`;
+}
 // Fertile eggs grouped by age: safe to incubate (≤ EGG_TABLE_DAYS) and too old, one row per collection day
 function _eggAgeGroups(s){
   if(!s||!s.cohorts.length) return '';

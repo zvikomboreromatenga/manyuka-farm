@@ -187,6 +187,49 @@ test('hatch by egg age: groups, fertile hatch leaves out clears, customer batche
   assert.equal(byKey['11+ days'].n, 1);
 });
 
+// ─────────────────────────── Feed cost ───────────────────────────
+const feedBuy = (product, bags, kg, amount, date = '2026-11-01') =>
+  ({ id: id(), date, created_at: at(date), category: 'feed', feed_product: product, feed_bags: bags, feed_bag_kg: kg, amount });
+
+test('feed cost per egg: birds × grams × price per kg over 30 days ÷ eggs collected', () => {
+  setData({
+    layer_count: [{ id: id(), date: '2026-10-01', created_at: at('2026-10-01'), count: 100 }],
+    layer_eggs: [...Array(30)].map((_, i) => ({ id: id(), date: ago(i), created_at: at('2026-11-01'), count: 80 })),
+    feed_groups: [{ id: 'g1', target: 'layer', feed_product: 'layers_mash', grams: 120, date: '2026-09-01' }],
+    expenses: [feedBuy('layers_mash', 10, 50, 250)],                 // $0.50 a kg
+  });
+  const x = call('feedCostPerEggNum(C.feed_groups[0])');
+  assert.equal(x.cost, 100 * 0.12 * 30 * 0.5);                      // $180
+  assert.equal(x.eggs, 2400);
+  assert.equal(x.perEgg, 0.075);
+});
+
+test('feed cost of a chick batch: chicks alive each day × grams for their age week', () => {
+  setData({
+    incubator: [{ id: 'cb', date: ago(35), hatch_date: ago(14), hatched_date: ago(14), status: 'completed', egg_count: 120, hatched: 100, breed: BA }],
+    sales: [{ id: id(), date: ago(7), item: 'chicks', qty: 50, amount: 50, batch_id: 'cb' }],
+    feed_groups: [{ id: 'g2', target: 'chicks', feed_product: 'chick_starter', scale: '10,20,30', switch_week: 6, date: '2026-09-01' }],
+    expenses: [feedBuy('chick_starter', 2, 50, 50)],                 // $0.50 a kg
+  });
+  const f = call('chickFeedCost(C.incubator[0])');
+  // week 1: 100 chicks × 10 g × 7 days = 7 kg; week 2: 50 × 20 g × 7 = 7 kg; day 15: 50 × 30 g = 1.5 kg
+  assert.equal(Math.round(f.kg * 1000) / 1000, 15.5);
+  assert.equal(Math.round(f.cost * 1000) / 1000, 7.75);
+  assert.equal(Math.round(f.perChick * 1000) / 1000, 0.155);       // 50 chicks on hand
+});
+
+test('egg selling price per crate over the last 30 days', () => {
+  setData({
+    sales: [
+      { id: id(), date: ago(3), item: 'fertile_eggs', qty: 60, amount: 12 },
+      { id: id(), date: ago(40), item: 'fertile_eggs', qty: 30, amount: 100 },   // too old, ignored
+      { id: id(), date: ago(2), item: 'table_eggs', qty: 30, amount: 4 }],
+    layer_sales: [{ id: id(), date: ago(1), qty: 30, amount: 5 }],
+  });
+  assert.equal(app.run(`eggPricePerCrate('fertile','${BA}')`), 6);
+  assert.equal(app.run(`eggPricePerCrate('table')`), 4.5);
+});
+
 // ─────────────────────────── Money ───────────────────────────
 test('monthly figures: invoiced, collected, owed, running costs and cash profit', () => {
   setData({
