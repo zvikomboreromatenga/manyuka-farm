@@ -13528,7 +13528,6 @@ function _renderIncExtras(){
   const done=(C.incubator||[]).filter(r=>(r.status==='completed'||r.status==='hatched'||r.status==='collected')&&(r.egg_count||0)>0);
   if(!done.length){ pf.innerHTML='<div class="empty"><div class="ei">📊</div><p>Hatch results appear here after your first hatches</p></div>'; return; }
   const season=d=>{const m=parseInt(d.slice(5,7));return m>=9&&m<=11?'Hot & dry (Sep–Nov)':(m===12||m<=3)?'Rainy (Dec–Mar)':'Cool & dry (Apr–Aug)';};
-  const ageB=a=>a==null?null:a<=3?'0–3 days':a<=7?'4–7 days':a<=10?'8–10 days':'Over 10 days';
   const tbl=(title,keyFn)=>{
     const m=new Map(); done.forEach(r=>{ const k=keyFn(r); if(k==null) return; const e=m.get(k)||{n:0,set:0,hat:0}; e.n++; e.set+=r.egg_count||0; e.hat+=r.hatched||0; m.set(k,e); });
     if(!m.size) return '';
@@ -13536,8 +13535,49 @@ function _renderIncExtras(){
       ${[...m.entries()].sort((a,b)=>b[1].hat/b[1].set-a[1].hat/a[1].set).map(([k,e])=>`<tr style="border-bottom:1px solid var(--bd)"><td style="padding:3px">${pEsc(k)}</td><td style="padding:3px;color:var(--mt)">${e.n} batch${e.n>1?'es':''} · ${e.set} eggs</td>
       <td style="padding:3px;text-align:right;font-weight:700;color:${e.hat/e.set>=0.75?'var(--g)':e.hat/e.set>=0.6?'var(--a)':'var(--c)'}">${Math.round(e.hat/e.set*100)}%</td></tr>`).join('')}</table>`;
   };
-  pf.innerHTML=`<div class="section-card">${tbl('By breed',r=>breedOf(r))}${tbl('By egg age when set (our eggs, from this update)',r=>ageB(r.eggs_age_avg))}${tbl('By season',r=>season(r.date))}
+  pf.innerHTML=`<div class="section-card">${tbl('By breed',r=>breedOf(r))}${_hatchByAge(done)}${tbl('By season',r=>season(r.date))}
     <div style="font-size:10px;color:var(--mt);margin-top:6px">Hatch rate = chicks hatched ÷ eggs set.</div></div>`;
+}
+
+// Hatch rate by how old our eggs were when set. "Fertile hatch" leaves out the
+// clears found at candling (infertile eggs aren't affected by storage age), so it
+// shows the age effect most clearly. Batch age = average age of its eggs.
+function hatchAgeBands(){ return [{k:'0–3 days',max:3},{k:`4–${EGG_OLD_DAYS} days`,max:EGG_OLD_DAYS},{k:`${EGG_OLD_DAYS+1}–${EGG_TABLE_DAYS} days`,max:EGG_TABLE_DAYS},{k:`${EGG_TABLE_DAYS+1}+ days`,max:Infinity}]; }
+function hatchByAgeStats(done){
+  const rows=hatchAgeBands().map(b=>({...b,n:0,set:0,hat:0,fn:0,fset:0,fhat:0}));
+  done.filter(r=>!isCustBatch(r)&&r.egg_source==='stock'&&r.eggs_age_avg!=null).forEach(r=>{
+    const a=Math.round(+r.eggs_age_avg),b=rows.find(x=>a<=x.max),set=r.egg_count||0,hat=r.hatched||0;
+    b.n++; b.set+=set; b.hat+=hat;
+    if(r.candle7_date||r.candle18_date||r.candle7_clear!=null||r.candle18_clear!=null){   // candled: clears are known
+      b.fn++; b.fset+=Math.max(0,set-(r.candle7_clear||0)-(r.candle18_clear||0)); b.fhat+=hat; }
+  });
+  rows.forEach(b=>{ b.rate=b.set?b.hat/b.set:null; b.frate=b.fset?Math.min(1,b.fhat/b.fset):null; b.enough=b.n>=3&&b.set>=100; });
+  return rows;
+}
+function _hatchByAge(done){
+  const rows=hatchByAgeStats(done).filter(b=>b.n);
+  const head=`<div style="font-size:11px;font-weight:700;margin:8px 0 3px">🥚 Hatch rate by egg age when set (our eggs)</div>`;
+  if(!rows.length) return head+`<div style="font-size:11px;color:var(--mt)">No results yet — this fills in as batches loaded from our egg stock hatch.</div>`;
+  const pc=x=>x==null?'—':Math.round(x*100)+'%', col=x=>x==null?'var(--mt)':x>=0.75?'var(--g)':x>=0.6?'var(--a)':'var(--c)';
+  const tr=rows.map(b=>{ const t=eggAgeTag(b.max===Infinity?EGG_TABLE_DAYS+1:b.max);
+    return `<tr style="border-bottom:1px solid var(--bd)"><td style="padding:3px">${t.icon} ${b.k}</td><td style="padding:3px;text-align:right;color:var(--mt)">${b.n}</td><td style="padding:3px;text-align:right;color:var(--mt)">${b.set}</td>
+      <td style="padding:3px;text-align:right;font-weight:700;color:${col(b.frate)}">${pc(b.frate)}${b.enough?'':' <span style="font-size:9px;color:var(--a);font-weight:700" title="Fewer than 3 batches or 100 eggs">⚠️ few</span>'}</td>
+      <td style="padding:3px;text-align:right;color:${col(b.rate)}">${pc(b.rate)}</td></tr>`; }).join('');
+  return head+`<table style="width:100%;font-size:11px;border-collapse:collapse">
+    <tr style="color:var(--mt);font-size:10px"><td style="padding:3px">Age</td><td style="padding:3px;text-align:right">Batches</td><td style="padding:3px;text-align:right">Eggs</td><td style="padding:3px;text-align:right">Fertile hatch</td><td style="padding:3px;text-align:right">Overall</td></tr>${tr}</table>
+    ${_hatchAgeTakeaway(hatchByAgeStats(done))}
+    <div style="font-size:10px;color:var(--mt);margin-top:4px">Fertile hatch = chicks ÷ eggs that were fertile at candling (leaves out clears). Overall = chicks ÷ all eggs set. A batch's age is the average age of its eggs.</div>`;
+}
+function _hatchAgeTakeaway(rows){
+  const m=b=>b.fn>=3&&b.fset>=100?b.frate:b.enough?b.rate:null;   // prefer fertile hatch when there's enough candled data
+  const base=rows.slice(0,2).find(b=>m(b)!=null), mid=rows[2], old=rows[3];
+  const box=(txt,c,bg)=>`<div style="font-size:11px;font-weight:700;color:${c};background:${bg};border-radius:6px;padding:6px 8px;margin-top:6px">💡 ${txt}</div>`;
+  if(!base||m(mid)==null) return box(`Not enough hatches yet to judge the ${EGG_TABLE_DAYS}-day cutoff — it needs at least 3 batches (100+ eggs) of fresh eggs and of ${'eggs '+mid.k+' old'}. Keep choosing collection days when loading eggs.`,'var(--mt)','var(--bg2,#f6f6f2)');
+  const drop=Math.round((m(base)-m(mid))*100),nm=b=>'eggs '+b.k+' old';
+  let txt=drop>=10?`Eggs ${mid.k} old hatched <b>${drop} points worse</b> than ${nm(base)}. Consider setting eggs by day 7 and moving the cutoff to 7 days.`
+    :`Eggs ${mid.k} old hatched ${drop>0?`only ${drop} point${drop!==1?'s':''} worse than`:'as well as'} ${nm(base)} — the ${EGG_TABLE_DAYS}-day cutoff looks right.`;
+  if(m(old)!=null){ const d2=Math.round((m(base)-m(old))*100); txt+=` Eggs over ${EGG_TABLE_DAYS} days hatched ${d2>0?d2+' points worse':'about the same'}.`; }
+  return drop>=10?box(txt,'var(--c)','var(--cl)'):box(txt,'var(--g)','var(--gl)');
 }
 
 // ════════ VACCINATION SCHEDULES ════════
