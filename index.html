@@ -10768,9 +10768,7 @@ function rIncubator(){
   const td=todayS();
 
   const el=document.getElementById('incubatorActive');
-  if(!active.length){
-    el.innerHTML='<div class="empty"><div class="ei">🐣</div><p>Incubator is empty. Load a batch above!</p></div>';
-  }else el.innerHTML=active.map(r=>{
+  const card=r=>{
     const daysIn=pDays(r.date,td),daysLeft=Math.max(0,pDays(td,r.hatch_date)),pct=Math.min(100,Math.round((daysIn/incPlan(r).total)*100));
     const cust=isCustBatch(r);
     const isToday=r.hatch_date===td,isPast=r.hatch_date<td;
@@ -10808,7 +10806,16 @@ function rIncubator(){
         <button class="btn bd2 bsm" onclick="delBtn(this)" data-table="incubator" data-id="${r.id}" data-label="Incubator batch">Remove</button>
       </div>
     </div>`;
-  }).join('');
+  };
+  // Our batches first; customer batches folded into one section (opens by itself when one is due)
+  const ours=active.filter(r=>!isCustBatch(r)),cust=active.filter(isCustBatch);
+  const custDue=cust.filter(r=>r.hatch_date<=td).length,custEggs=pSum(cust,'egg_count');
+  el.innerHTML=!active.length?'<div class="empty"><div class="ei">🐣</div><p>Incubator is empty. Load a batch above!</p></div>'
+    :(ours.length?ours.map(card).join(''):'<div class="empty" style="padding:10px"><p>None of our eggs are in the incubator</p></div>')+
+     (cust.length?`<details class="icard" style="padding:8px 12px"${custDue?' open':''}>
+       <summary style="cursor:pointer;font-weight:700;font-size:13px">🧑‍🌾 Customer batches — ${cust.length} batch${cust.length>1?'es':''} · ${custEggs} eggs
+         <span style="font-weight:400;font-size:11px;color:${custDue?'var(--c)':'var(--mt)'}">· ${custDue?`${custDue} due now`:'next ready '+fd(cust[0].hatch_date)}</span></summary>
+       <div style="margin-top:8px">${cust.map(card).join('')}</div></details>`:'');
 
   const elr=document.getElementById('incubatorReady');
   if(elr){
@@ -10831,13 +10838,17 @@ function rIncubator(){
 
   const eldone=document.getElementById('incubatorDone');
   if(!done.length){eldone.innerHTML='<div class="empty"><div class="ei">📋</div><p>No completed batches yet</p></div>';return;}
-  eldone.innerHTML=done.slice(0,40).map(r=>{
+  const doneRow=r=>{
     const cust=isCustBatch(r);
     return `<div class="ri"><div style="flex:1"><div class="rtt">${cust?'🧑‍🌾 '+pEsc(r.customer_name||'Customer'):'🐔 Ours'} · ${pEsc(batchName(r))} — ${r.egg_count} ${pEsc(breedTitle(breedOf(r)))} eggs</div>
     <div class="rm">Hatched: ${r.hatched||0} chicks · ${r.egg_count>0?Math.round(((r.hatched||0)/r.egg_count)*100):0}% hatch rate · Set ${fd(r.date)}${cust&&r.collected_date?' · Collected '+fd(r.collected_date):''}</div></div>
     <div style="display:flex;gap:4px"><button class="btn bs bsm" onclick="openHatchEdit('${r.id}')">✏️ Edit</button>
     <button class="btn bd2 bsm" onclick="delBtn(this)" data-table="incubator" data-id="${r.id}" data-label="Incubator batch">×</button></div></div>`;
-  }).join('');
+  };
+  const dOurs=done.filter(r=>!isCustBatch(r)),dCust=done.filter(isCustBatch);
+  eldone.innerHTML=(dOurs.length?dOurs.slice(0,40).map(doneRow).join(''):'<div class="empty" style="padding:10px"><p>No completed batches of ours yet</p></div>')+
+    (dCust.length?`<details style="margin-top:6px"><summary style="cursor:pointer;font-size:12px;color:var(--mt);padding:6px 0">Show collected customer batches (${dCust.length})</summary>
+      ${dCust.slice(0,40).map(doneRow).join('')}${dCust.length>40?`<div style="font-size:11px;color:var(--mt);padding:4px">Showing the latest 40 — older ones are on each customer's page</div>`:''}</details>`:'');
 }
 
 function _incTypeOptions(sel){
@@ -13535,7 +13546,7 @@ function _renderIncExtras(){
       ${[...m.entries()].sort((a,b)=>b[1].hat/b[1].set-a[1].hat/a[1].set).map(([k,e])=>`<tr style="border-bottom:1px solid var(--bd)"><td style="padding:3px">${pEsc(k)}</td><td style="padding:3px;color:var(--mt)">${e.n} batch${e.n>1?'es':''} · ${e.set} eggs</td>
       <td style="padding:3px;text-align:right;font-weight:700;color:${e.hat/e.set>=0.75?'var(--g)':e.hat/e.set>=0.6?'var(--a)':'var(--c)'}">${Math.round(e.hat/e.set*100)}%</td></tr>`).join('')}</table>`;
   };
-  pf.innerHTML=`<div class="section-card">${tbl('By breed',r=>breedOf(r))}${_hatchByAge(done)}${tbl('By season',r=>season(r.date))}
+  pf.innerHTML=`<div class="section-card">${tbl('By breed (customer eggs as one line)',r=>isCustBatch(r)?'🧑‍🌾 Customer eggs':breedOf(r))}${_hatchByAge(done)}${tbl('By season',r=>season(r.date))}
     <div style="font-size:10px;color:var(--mt);margin-top:6px">Hatch rate = chicks hatched ÷ eggs set.</div></div>`;
 }
 
