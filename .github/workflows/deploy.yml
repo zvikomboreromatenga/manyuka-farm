@@ -24,6 +24,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The app is only published if the stock and money calculations still add up
+      - name: Run tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --test tests/app.test.js
+
+      - name: Keep tests out of the published site
+        run: rm -rf tests
+
       - name: Verify secrets exist
         run: |
           if [ -z "${{ secrets.SUPABASE_URL }}" ]; then

@@ -1,0 +1,198 @@
+// Tests for the farm's stock and money calculations.
+// Run with:  node --test tests/
+// They load the real code from index.html (see harness.js), fill the app with
+// small made-up farm records, and check the numbers the app shows.
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { loadApp } = require('./harness');
+
+const TODAY = '2026-11-26';
+const app = loadApp({ today: TODAY });
+
+// Day N days before today, as YYYY-MM-DD
+function ago(n) {
+  const d = new Date(Date.UTC(2026, 10, 26) - n * 864e5);
+  return d.toISOString().slice(0, 10);
+}
+let _id = 0;
+const id = () => 'id' + (++_id);
+const at = (date, hh = '08') => `${date}T${hh}:00:00.000Z`;
+
+// Replace all farm data with `data` and clear the app's remembered results
+function setData(data) {
+  app.ctx.__data = JSON.parse(JSON.stringify(data));
+  app.run(`for (const k of Object.keys(C)) C[k] = []; Object.assign(C, __data); _invalidateComputed();`);
+}
+const call = (expr) => JSON.parse(JSON.stringify(app.run(expr)));
+const BA = 'Black Australorp';
+
+test('the app code loads without errors', () => {
+  assert.deepEqual(app.errors, []);
+  assert.equal(app.run('EGG_TABLE_DAYS'), 10);
+});
+
+// ─────────────────────────── Fertile egg stock ───────────────────────────
+function baEggs(days) {   // { age: fertileCount }
+  return Object.entries(days).map(([age, n]) => ({ id: id(), date: ago(+age), created_at: at(ago(+age)), count: n, hatchery: n, table_eggs: 0 }));
+}
+
+test('fertile stock: in store = collected − sold − broken − moved to table − set', () => {
+  setData({
+    eggs: baEggs({ 0: 30, 3: 30, 6: 30, 12: 30 }),
+    sales: [{ id: id(), date: ago(1), item: 'fertile_eggs', qty: 10, amount: 10 }],
+    egg_breakages: [{ id: id(), date: ago(1), source: 'fertile', count: 2 }],
+    egg_transfers: [{ id: id(), date: ago(1), count: 5 }],
+    incubator: [{ id: id(), date: ago(1), egg_source: 'stock', egg_count: 20, breed: BA, status: 'incubating' }],
+  });
+  const s = call(`fertileStock('${BA}')`);
+  assert.equal(s.collected, 120);
+  assert.equal(s.available, 120 - 10 - 2 - 5 - 20);
+});
+
+test('fertile stock: sales and other uses take the oldest eggs first', () => {
+  setData({
+    eggs: baEggs({ 0: 30, 5: 30, 12: 30 }),
+    sales: [{ id: id(), date: ago(0), item: 'fertile_eggs', qty: 40, amount: 40 }],
+  });
+  const s = call(`fertileStock('${BA}')`);
+  // 30 twelve-day eggs gone, then 10 of the five-day eggs
+  assert.deepEqual(s.cohorts.map(c => [c.age, c.count]), [[5, 20], [0, 30]]);
+  assert.equal(s.aged, 0);
+});
+
+test('fertile stock: incubator batches come off exactly the days picked', () => {
+  setData({
+    eggs: baEggs({ 0: 30, 5: 30, 12: 30 }),
+    incubator: [{ id: id(), date: ago(0), egg_source: 'stock', egg_count: 25, breed: BA, status: 'incubating',
+      egg_picks: [{ d: ago(0), n: 20 }, { d: ago(5), n: 5 }] }],
+  });
+  const s = call(`fertileStock('${BA}')`);
+  assert.deepEqual(s.cohorts.map(c => [c.age, c.count]), [[12, 30], [5, 25], [0, 10]]);
+  assert.equal(s.available, 65);
+});
+
+test('fertile stock: picks saved as text are read too; picks beyond what is left fall back to oldest first', () => {
+  setData({
+    eggs: baEggs({ 0: 10, 8: 30 }),
+    incubator: [{ id: id(), date: ago(0), egg_source: 'stock', egg_count: 15, breed: BA, status: 'incubating',
+      egg_picks: JSON.stringify([{ d: ago(0), n: 15 }]) }],   // only 10 were collected that day
+  });
+  const s = call(`fertileStock('${BA}')`);
+  // 10 from today (all of them), the 5 extra come from the oldest day
+  assert.deepEqual(s.cohorts.map(c => [c.age, c.count]), [[8, 25]]);
+  assert.equal(s.available, 25);
+});
+
+test('fertile stock: 10-day cutoff — safe, too old, and turning too old tomorrow', () => {
+  setData({ eggs: baEggs({ 0: 5, 7: 6, 10: 7, 11: 8, 20: 9 }) });
+  const s = call(`fertileStock('${BA}')`);
+  assert.equal(s.safe, 5 + 6 + 7);
+  assert.equal(s.aged, 8 + 9);
+  assert.equal(s.agingTomorrow, 7);
+});
+
+test('egg age labels: incubate up to 7 days, set soon 8–10, table eggs after 10', () => {
+  const tag = (a) => app.run(`eggAgeTag(${a}).k`);
+  assert.deepEqual([0, 7, 8, 10, 11, 30].map(tag), ['ok', 'ok', 'soon', 'soon', 'table', 'table']);
+  assert.equal(app.run('eggAgeTag(10).txt'), 'Last day to set');
+});
+
+test('fertile stock: eggs promised to open orders are not free to sell', () => {
+  setData({
+    eggs: baEggs({ 1: 60 }),
+    orders: [{ id: id(), date: ago(0), item: 'fertile_eggs', qty: 24, status: 'pending', breed: BA }],
+  });
+  const s = call(`fertileStock('${BA}')`);
+  assert.equal(s.committed, 24);
+  assert.equal(s.free, 36);
+});
+
+test('freshest-first picks take the newest days first', () => {
+  setData({ eggs: baEggs({ 0: 10, 2: 10, 9: 10 }) });
+  assert.deepEqual(call(`freshestPicks('${BA}', 15)`), [{ d: ago(0), n: 10 }, { d: ago(2), n: 5 }]);
+});
+
+// ─────────────────────────── Table egg stock ───────────────────────────
+test('table stock: layer eggs + BA table eggs + moved from fertile − sold − broken', () => {
+  setData({
+    layer_eggs: [{ id: id(), date: ago(2), created_at: at(ago(2)), count: 100 }],
+    eggs: [{ id: id(), date: ago(2), created_at: at(ago(2)), count: 50, hatchery: 20, table_eggs: 30 }],
+    egg_transfers: [{ id: id(), date: ago(1), created_at: at(ago(1)), count: 10 }],
+    sales: [{ id: id(), date: ago(1), created_at: at(ago(1)), item: 'table_eggs', qty: 40, amount: 40 }],
+    layer_sales: [{ id: id(), date: ago(1), created_at: at(ago(1)), qty: 5, amount: 5 }],
+    egg_breakages: [{ id: id(), date: ago(1), created_at: at(ago(1)), source: 'table', count: 3 }],
+  });
+  assert.equal(app.run('tableStockTotal()'), 100 + 30 + 10 - 40 - 5 - 3);
+});
+
+test('table stock: after "set stock to my count", only later records change it', () => {
+  setData({
+    layer_eggs: [
+      { id: id(), date: ago(5), created_at: at(ago(5)), count: 100 },
+      { id: id(), date: ago(0), created_at: at(ago(0), '12'), count: 20 }],
+    egg_breakages: [{ id: id(), date: ago(1), created_at: at(ago(1), '12'), source: 'table', count: 0,
+      notes: '[STOCK CORRECTION] app showed 100, counted 90' }],
+    sales: [{ id: id(), date: ago(0), created_at: at(ago(0), '13'), item: 'table_eggs', qty: 15, amount: 15 }],
+  });
+  assert.equal(app.run('tableStockTotal()'), 90 + 20 - 15);
+});
+
+// ─────────────────────────── Chicks ───────────────────────────
+test('chick batch: on hand = hatched − sold − died − moved to a flock', () => {
+  const b = { id: 'b1', date: ago(40), status: 'completed', hatched: 100, egg_count: 120, breed: BA };
+  setData({
+    incubator: [b],
+    sales: [{ id: id(), date: ago(2), item: 'chicks', qty: 20, amount: 20, batch_id: 'b1' }],
+    bird_mortality: [{ id: id(), date: ago(3), count: 4, batch_id: 'b1' }],
+    flock_moves: [{ id: id(), date: ago(1), count: 30, batch_id: 'b1', target: 'flock' }],
+  });
+  const s = call(`chickStats(C.incubator[0])`);
+  assert.equal(s.current, 100 - 20 - 4 - 30);
+});
+
+test('chick batch still in the incubator: projected at 80% of eggs set', () => {
+  setData({ incubator: [{ id: 'b2', date: ago(5), status: 'incubating', egg_count: 100, breed: BA }] });
+  const s = call(`chickStats(C.incubator[0])`);
+  assert.equal(s.projected, true);
+  assert.equal(s.start, 80);
+});
+
+// ─────────────────────────── Hatch rate by egg age ───────────────────────────
+test('hatch by egg age: groups, fertile hatch leaves out clears, customer batches ignored', () => {
+  const mk = (age, set, clear, hatched) => ({ id: id(), egg_source: 'stock', eggs_age_avg: age, egg_count: set,
+    candle7_clear: clear, candle7_date: ago(10), hatched, status: 'completed' });
+  const rows = call(`hatchByAgeStats(${JSON.stringify([
+    mk(2, 100, 10, 81), mk(9.4, 100, 20, 60), mk(12, 50, 5, 20),
+    { id: 'c', batch_type: 'customer', eggs_age_avg: 1, egg_count: 500, hatched: 10, status: 'collected' },
+  ])})`);
+  const byKey = Object.fromEntries(rows.map(r => [r.k, r]));
+  assert.equal(byKey['0–3 days'].set, 100);              // customer batch not counted
+  assert.equal(byKey['0–3 days'].frate, 81 / 90);
+  assert.equal(byKey['8–10 days'].n, 1);                  // 9.4 rounds to 9
+  assert.equal(byKey['8–10 days'].rate, 0.6);
+  assert.equal(byKey['11+ days'].n, 1);
+});
+
+// ─────────────────────────── Money ───────────────────────────
+test('monthly figures: invoiced, collected, owed, running costs and cash profit', () => {
+  setData({
+    sales: [
+      { id: id(), date: '2026-11-03', item: 'fertile_eggs', qty: 30, amount: 30, amount_paid: 30 },
+      { id: id(), date: '2026-11-10', item: 'chicks', qty: 10, amount: 15, amount_paid: 5 },
+      { id: id(), date: '2026-10-28', item: 'table_eggs', qty: 30, amount: 6, amount_paid: 6 }],   // last month
+    layer_sales: [{ id: id(), date: '2026-11-12', qty: 30, amount: 7 }],
+    expenses: [
+      { id: id(), date: '2026-11-05', category: 'feed', amount: 20 },
+      { id: id(), date: '2026-11-06', category: 'capital_investment', amount: 500 }],
+  });
+  const s = call(`(()=>{ const x=_farmStats('2026-11-01','2026-11-30'); return {invoiced:x.invoiced, collected:x.collected, unpaid:x.unpaid, opex:x.opex, capex:x.capex, net:x.net, fertileSold:x.fertileSold, tableSold:x.tableSold}; })()`);
+  assert.equal(s.invoiced, 30 + 15 + 7);
+  assert.equal(s.collected, 30 + 5 + 7);
+  assert.equal(s.unpaid, 10);
+  assert.equal(s.opex, 20);            // capital spending is not a running cost
+  assert.equal(s.capex, 500);
+  assert.equal(s.net, 42 - 20);
+  assert.equal(s.fertileSold, 30);
+  assert.equal(s.tableSold, 30);
+});
