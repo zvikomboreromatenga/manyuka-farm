@@ -1362,6 +1362,7 @@ body.worker .tbar .tgrid { grid-template-columns: repeat(2,1fr) !important; }
   <div id="inc-src-wrap">
     <div class="fg"><label>Egg Source</label><select id="inc-src" onchange="updIncCalc()"><option value="stock">From our egg stock</option><option value="bought">Bought in / from elsewhere</option></select></div>
     <div id="inc-src-info" class="info-box" style="display:none"></div>
+    <div id="inc-picks" style="display:none;background:var(--bg2,#f6f6f2);border:1px solid var(--bd);border-radius:8px;padding:8px 10px;margin-bottom:10px"></div>
   </div>
   <div class="fr">
     <div class="fg" id="inc-breed-wrap"><label>Type of Egg / Breed</label><select id="inc-breed" onchange="onBreedSel(this,'inc-breed-other');updIncCalc()"></select><input type="text" id="inc-breed-other" placeholder="Type breed name" style="display:none;margin-top:4px"></div>
@@ -3058,7 +3059,7 @@ const TABLE_COLS={
   eggs:['id','date','created_at','count','notes','room_a','room_b','hatchery','table_eggs','brk_hatchery','brk_table','brk_general','created_by'],
   egg_breakages:['id','date','created_at','source','count','notes','created_by'],
   egg_transfers:['id','date','created_at','count','notes','created_by','egg_breed'],
-  incubator:['id','date','created_at','egg_count','source','notes','hatch_date','hatched','status','created_by','batch_type','breed','customer_name','customer_contact','crates','fee_per_crate','fee','sale_id','hatched_date','collected_date','customer_id','batch_name','egg_source','eggs_age_avg','candle7_clear','candle7_date','candle18_clear','candle18_date','clear_to'],
+  incubator:['id','date','created_at','egg_count','source','notes','hatch_date','hatched','status','created_by','batch_type','breed','customer_name','customer_contact','crates','fee_per_crate','fee','sale_id','hatched_date','collected_date','customer_id','batch_name','egg_source','eggs_age_avg','candle7_clear','candle7_date','candle18_clear','candle18_date','clear_to','egg_picks'],
   goat_kids:['id','date','created_at','doe_name','kid_count','gender_male','gender_female','notes','created_by'],
   goat_count:['id','date','created_at','count','does','bucks','notes','created_by'],
   goat_mortality:['id','date','created_at','animal_type','count','kid_batch_date','cause','notes','kid_does_lost','kid_bucks_lost','created_by'],
@@ -3112,8 +3113,19 @@ async function push(table,record){
     try{ return await api('POST',table,clean,'',Object.assign({},WH,{'Prefer':'return=minimal'})); }
     catch(e){ if(/duplicate key|23505|409/i.test(e.message||'')) return true; throw e; }   // already saved earlier
   }
-  return api('POST',table,clean);
+  try{ return await api('POST',table,clean); }
+  catch(e){
+    // A newer column the database doesn't have yet: save without it rather than fail
+    const opt=(OPTIONAL_COLS[table]||[]).filter(c=>c in clean&&new RegExp(c).test(e&&e.message||''));
+    if(!opt.length) throw e;
+    opt.forEach(c=>delete clean[c]);
+    console.warn('[push] column missing in Supabase, saved without:',table,opt);
+    toast(`⚠️ Saved, but the "${opt.join(', ')}" column is missing in Supabase — see Admin → Diagnostics`,7000);
+    return api('POST',table,clean);
+  }
 }
+// Columns added after launch — if Supabase doesn't have them yet, the record is saved without them
+const OPTIONAL_COLS={incubator:['egg_picks']};
 // upsert replaced above
 // ── Delete with confirmation and reason logging ──
 let _pendingDel={table:null,id:null,label:null};
@@ -5741,37 +5753,11 @@ function getMonWeekStart(dateStr){
 // age isn't just "how old is the oldest batch," it's the true weighted
 // mean across everything actually left.
 function calcFertileEggAge(){
-  const cohorts=C.eggs
-    .map(e=>({date:gd(e), count:e.hatchery||0}))
-    .filter(c=>c.count>0)
-    .sort((a,b)=>a.date.localeCompare(b.date)); // oldest first
-
-  const sold=(C.sales||[]).filter(r=>r.item==='fertile_eggs'&&_saleBreed(r)===BA).reduce((s,r)=>s+(r.qty||0),0);
-  const broken=(C.egg_breakages||[]).filter(r=>r.source==='fertile').reduce((s,r)=>s+(r.count||0),0);
-  const transferred=(C.egg_transfers||[]).filter(_isBATransfer).reduce((s,r)=>s+(r.count||0),0);
-  let toConsume=sold+broken+transferred+incubatedFromStock(BA);
-
-  const today=todayS();
-  const remaining=[]; // {date, count, ageDays}
-  for(const c of cohorts){
-    let count=c.count;
-    if(toConsume>0){
-      const used=Math.min(toConsume,count);
-      count-=used;
-      toConsume-=used;
-    }
-    if(count>0){
-      const ageDays=Math.floor((new Date(today)-new Date(c.date))/86400000);
-      remaining.push({date:c.date, count, ageDays});
-    }
-  }
-
-  const totalRemaining=remaining.reduce((s,r)=>s+r.count,0);
-  const weightedSum=remaining.reduce((s,r)=>s+r.count*r.ageDays,0);
-  const avgAge=totalRemaining>0?weightedSum/totalRemaining:0;
-  const agedCount=remaining.filter(r=>r.ageDays>12).reduce((s,r)=>s+r.count,0);
-
-  return {remaining, totalRemaining, avgAge, agedCount};
+  // Same numbers as the Egg Stock page (picked days + oldest-first for the rest)
+  const st=fertileStock(BA);
+  const remaining=st.cohorts.map(c=>({date:c.date,count:c.count,ageDays:c.age}));
+  const totalRemaining=pSum(st.cohorts,'count');
+  return {remaining, totalRemaining, avgAge:st.avgAge||0, agedCount:st.aged};
 }
 
 function renderWeeklyEggTracker(containerEl, labelEl){
@@ -5915,7 +5901,7 @@ function renderWeeklyEggTracker(containerEl, labelEl){
           <div style="border-top:1px solid rgba(255,255,255,.15);padding-top:4px;margin-top:3px;margin-bottom:3px">
             <div style="display:flex;justify-content:space-between;align-items:baseline">
               <span style="font-size:9px;opacity:.65">Avg. Age (FIFO)</span>
-              <span style="font-size:13px;font-weight:800;color:${eggAge.totalRemaining>0?(eggAge.avgAge<12?'#A8E6CF':'#FF8A80'):'inherit'}">${eggAge.totalRemaining>0?eggAge.avgAge.toFixed(1)+'d':'—'}</span>
+              <span style="font-size:13px;font-weight:800;color:${eggAge.totalRemaining>0?(eggAge.avgAge<=EGG_TABLE_DAYS?'#A8E6CF':'#FF8A80'):'inherit'}">${eggAge.totalRemaining>0?eggAge.avgAge.toFixed(1)+'d':'—'}</span>
             </div>
           </div>
           <div style="border-top:1px solid rgba(255,255,255,.15);padding-top:4px;margin-top:3px">
@@ -5958,7 +5944,7 @@ function renderWeeklyEggTracker(containerEl, labelEl){
         </div>
       </div>
       ${eggAge.agedCount>0?`<div style="background:rgba(255,138,128,.18);border:1px solid rgba(255,138,128,.4);border-radius:7px;padding:8px 12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px">
-        <div style="font-size:10px;font-weight:700;color:#FF8A80">⚠️ ${eggAge.agedCount} egg${eggAge.agedCount!==1?'s':''} over 12 days old</div>
+        <div style="font-size:10px;font-weight:700;color:#FF8A80">⚠️ ${eggAge.agedCount} egg${eggAge.agedCount!==1?'s':''} over ${EGG_TABLE_DAYS} days old</div>
         <button class="btn bsm" style="background:#FF8A80;color:#3A1210;border:none;cursor:pointer;font-family:var(--fb);font-weight:800;white-space:nowrap" onclick="openEggTransfer(${eggAge.agedCount})">Convert to Table Eggs</button>
       </div>`:''}
       <div style="background:rgba(255,255,255,.12);border-radius:7px;padding:8px 12px;display:flex;justify-content:space-between;align-items:center">
@@ -10814,7 +10800,7 @@ function rIncubator(){
         <div><div style="font-size:11px;color:var(--a);font-weight:600">${cust?'Ready':'Hatch'}: ${fd(r.hatch_date)}</div>${sub}</div>
       </div>
       <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
-      <div style="font-size:10px;color:var(--mt);margin-top:3px">${pct}% through incubation${r.notes?' · '+pEsc(r.notes):''}${r.egg_source==='stock'?' · from our stock'+(r.eggs_age_avg!=null?' ('+r.eggs_age_avg+'d old)':''):''}</div>
+      <div style="font-size:10px;color:var(--mt);margin-top:3px">${pct}% through incubation${r.notes?' · '+pEsc(r.notes):''}${r.egg_source==='stock'?' · from our stock'+(r.eggs_age_avg!=null?' ('+r.eggs_age_avg+'d old'+(_incPicks(r).length?', '+_incPicks(r).length+' collection day'+(_incPicks(r).length>1?'s':''):'')+')':''):''}</div>
       ${_incCheckpoints(r)}
       <div style="margin-top:8px;display:flex;gap:6px">
         <button class="btn bp bsm" onclick="openHatch('${r.id}')">Record Hatch</button>
@@ -10890,6 +10876,7 @@ function openIncubator(type){
   document.getElementById('inc-date').value=todayS();
   document.getElementById('inc-rate').value=lastHatchRate();
   document.getElementById('inc-src').value='stock';
+  { const pk=document.getElementById('inc-picks'); pk.dataset.key='\u0000'; pk.innerHTML=''; }
   { const bn=document.getElementById('inc-bname'); bn.value=''; bn.dataset.manual=''; }
   fillBreedSelect('inc-breed','inc-breed-other','Black Australorp');
   { const sel=document.getElementById('inc-breed'),oth=sel.querySelector('option[value="__other"]'),g=document.createElement('optgroup');
@@ -10958,14 +10945,25 @@ async function saveIncubator(){
   if(!cust){
     const breed=readBreed('inc-breed','inc-breed-other');
     if(!breed){toast('Enter the breed');return;}
-    let eggSource=document.getElementById('inc-src').value,ageAvg=null;
+    let eggSource=document.getElementById('inc-src').value,ageAvg=null,pickRec=null;
     if(eggSource==='stock'){
       const st=fertileStock(breed);
       if(eggs>st.available){toast(`Only ${st.available} ${breed} fertile eggs in store — choose "Bought in" if these came from elsewhere`,4500);return;}
-      ageAvg=ageOfNext(breed,eggs);
-      if(ageAvg!=null&&ageAvg>EGG_OLD_DAYS&&!await uiConfirm(`These eggs average ${ageAvg} days old. Eggs over ${EGG_OLD_DAYS} days hatch noticeably worse.\n\nLoad them anyway?`)) return;
+      let picks=_incPicksRead();
+      if(!picks.length&&st.cohorts.length){
+        if(!await uiConfirm(`You didn't choose which days these ${eggs} eggs were picked from.\n\nRecord them as the freshest eggs in store?`)) return;
+        picks=freshestPicks(breed,eggs).map(x=>({...x,max:x.n,age:pDays(x.d,todayS())}));
+      }
+      const pSumN=picks.reduce((a,x)=>a+x.n,0);
+      if(picks.length&&pSumN!==eggs){toast(`The days picked add up to ${pSumN} eggs but Eggs Set is ${eggs} — make them match`,5000);return;}
+      const tooMany=picks.find(x=>x.n>x.max); if(tooMany){toast(`Only ${tooMany.max} eggs are left from ${fd(tooMany.d)}`,4500);return;}
+      ageAvg=pSumN?Math.round(picks.reduce((a,x)=>a+x.n*x.age,0)/pSumN*10)/10:ageOfNext(breed,eggs);
+      const oldN=picks.filter(x=>x.age>EGG_TABLE_DAYS).reduce((a,x)=>a+x.n,0);
+      if(oldN){ if(!await uiConfirm(`${oldN} of these eggs are over ${EGG_TABLE_DAYS} days old and will likely hatch poorly — they are better sold as table eggs.\n\nLoad them anyway?`)) return; }
+      else if(ageAvg!=null&&ageAvg>EGG_OLD_DAYS&&!await uiConfirm(`These eggs average ${ageAvg} days old. Eggs over ${EGG_OLD_DAYS} days hatch noticeably worse.\n\nLoad them anyway?`)) return;
+      if(picks.length) pickRec=picks.map(x=>({d:x.d,n:x.n}));
     }
-    const rec=mk(breed,eggs,manualName); rec.egg_source=eggSource; rec.eggs_age_avg=ageAvg;
+    const rec=mk(breed,eggs,manualName); rec.egg_source=eggSource; rec.eggs_age_avg=ageAvg; if(pickRec) rec.egg_picks=pickRec;
     const P=incPlan(rec);
     cm('mIncubator');
     const wasQueued=await withApproval(`Incubator Batch — ${eggs} ${breed} eggs (${d})`, async()=>{ await upsert('incubator',rec); });
@@ -11305,7 +11303,7 @@ function updSaleSrcInfo(){
   const item=document.getElementById('si').value,v=document.getElementById('s-src').value;
   if(!v){info.textContent='';return;}
   if(item==='chicks'){const b=(C.incubator||[]).find(x=>x.id===v); if(b){const s=chickStats(b); info.textContent=`${s.current} on hand · ${s.reserved} reserved for orders · ${s.available} can be sold`;}}
-  else if(item==='fertile_eggs'){const s=fertileStock(v); info.textContent=`${s.available} in store · ${s.free} free to sell${s.avgAge!=null?' · avg '+s.avgAge+' days old':''}`;}
+  else if(item==='fertile_eggs'){const s=fertileStock(v); info.textContent=`${s.available} in store · ${s.free} free to sell${s.avgAge!=null?' · avg '+s.avgAge+' days old':''}${s.aged?` · ⚠️ ${s.aged} are over ${EGG_TABLE_DAYS} days — move them to table eggs first so customers get fresh eggs`:''}`;}
   else if(item==='produce'){const p=(C.plantings||[]).find(x=>x.id===v); if(p){const t=harvestTotals(p); info.textContent='Harvested so far: '+(Object.entries(t).map(([u,q])=>Math.round(q*10)/10+' '+u).join(', ')||'nothing logged yet');}}
   else {const f=(C.flocks||[]).find(x=>x.id===v); if(f) info.textContent=`${flockStats(f).count} birds in ${f.name}`;}
 }
@@ -12788,7 +12786,19 @@ setTimeout(()=>{ [['sb',null],['oc','ocon'],['inc-cust-name','inc-cust-phone'],[
 var _wxDaily=null;
 const BA='Black Australorp';
 const EGG_OLD_DAYS=7;
-const EGG_TABLE_DAYS=12;   // fertile eggs older than this should go to table stock
+const EGG_TABLE_DAYS=10;   // fertile eggs older than this should go to table stock
+// Label for one collection day of fertile eggs, by age in days (0 = collected today)
+function eggAgeTag(age){
+  if(age>EGG_TABLE_DAYS) return {k:'table',icon:'🔴',txt:'Table eggs',color:'var(--c)',bg:'var(--cl)'};
+  if(age>EGG_OLD_DAYS) return {k:'soon',icon:'🟡',txt:age===EGG_TABLE_DAYS?'Last day to set':'Set soon',color:'var(--a)',bg:'var(--al)'};
+  return {k:'ok',icon:'🟢',txt:'Incubate',color:'var(--g)',bg:'var(--gl)'};
+}
+// Which collection days an incubator batch was picked from: [{d:'YYYY-MM-DD',n:12}, …]
+function _incPicks(r){
+  let p=r&&r.egg_picks; if(!p) return [];
+  if(typeof p==='string'){ try{ p=JSON.parse(p); }catch(e){ return []; } }
+  return Array.isArray(p)?p.filter(x=>x&&x.d&&x.n>0).map(x=>({d:String(x.d),n:Math.round(+x.n)||0})):[];
+}
 const _isBATransfer=r=>!r.egg_breed||r.egg_breed===BA;
 
 // ── Incubator helpers (candling reduces eggs in the machine) ──
@@ -12894,19 +12904,35 @@ function _fertileStockRaw(breed){
   const incubated=incubatedFromStock(breed);
   const available=collected-sold-broken-transferred-incubated;
   const committed=pSum((C.orders||[]).filter(o=>o.item==='fertile_eggs'&&o.order_type!=='chicks'&&(o.status==='pending'||o.status==='ready')&&canonBreed(o.breed||BA)===breed&&!_orderSale(o)),'qty');
-  // FIFO: oldest eggs are used first
-  let used=sold+broken+transferred+incubated; const td=todayS(); const left=[];
-  coh.forEach(c=>{ let n=c.count; const u=Math.min(used,n); n-=u; used-=u; if(n>0) left.push({date:c.date,count:n,age:pDays(c.date,td)}); });
+  // Incubator batches that say which collection days they were picked from come off
+  // exactly those days. Everything else (sales, breakages, moves to table, older
+  // batches) takes the oldest eggs first.
+  const td=todayS(),cnt=new Map(coh.map(c=>[c.date,c.count]));
+  let used=sold+broken+transferred;
+  (C.incubator||[]).filter(r=>r.egg_source==='stock'&&breedOf(r)===breed).forEach(r=>{
+    const picks=_incPicks(r); let picked=0;
+    picks.forEach(p=>{ const have=cnt.get(p.d)||0,t=Math.min(have,p.n); cnt.set(p.d,have-t); picked+=t; });
+    used+=Math.max(0,(r.egg_count||0)-picked);
+  });
+  const left=[];
+  coh.forEach(c=>{ let n=cnt.get(c.date)||0; const u=Math.min(used,n); n-=u; used-=u; if(n>0) left.push({date:c.date,count:n,age:pDays(c.date,td)}); });
   const tot=pSum(left,'count');
   const avgAge=tot?Math.round(left.reduce((s,c)=>s+c.count*c.age,0)/tot*10)/10:null;
   const aged=left.filter(c=>c.age>EGG_TABLE_DAYS).reduce((a,c)=>a+c.count,0);
-  return {breed,collected,sold,broken,transferred,incubated,available:Math.max(0,available),committed,free:Math.max(0,available-committed),avgAge,oldest:left[0]||null,cohorts:left,aged};
+  const safe=tot-aged, agingTomorrow=left.filter(c=>c.age===EGG_TABLE_DAYS).reduce((a,c)=>a+c.count,0);
+  return {breed,collected,sold,broken,transferred,incubated,available:Math.max(0,available),committed,free:Math.max(0,available-committed),avgAge,oldest:left[0]||null,cohorts:left,aged,safe,agingTomorrow};
 }
 // Average age of the next N eggs that would be taken (oldest first)
 function ageOfNext(breed,n){
   const st=fertileStock(breed); let need=n,sum=0,got=0;
   for(const c of st.cohorts){ if(need<=0) break; const t=Math.min(need,c.count); sum+=t*c.age; got+=t; need-=t; }
   return got?Math.round(sum/got*10)/10:null;
+}
+// Freshest-first picks for n eggs: [{d,n}]
+function freshestPicks(breed,n){
+  const out=[]; let need=n;
+  [...fertileStock(breed).cohorts].reverse().forEach(c=>{ if(need<=0) return; const t=Math.min(need,c.count); out.push({d:c.date,n:t}); need-=t; });
+  return out;
 }
 function stockBreeds(){
   const s=new Set([BA]);
@@ -13025,10 +13051,11 @@ function rEggStock(){
       <div class="cstat" style="grid-template-columns:repeat(3,1fr)">
         <div><b>${s.available}</b><span>In store</span></div><div><b style="color:var(--a)">${s.committed}</b><span>Committed</span></div><div><b style="color:var(--g)">${s.free}</b><span>Free to sell</span></div></div>
       <div style="font-size:10px;color:var(--mt);margin-top:5px">Collected ${s.collected} · sold ${s.sold} · into incubator ${s.incubated}${b===BA?` · broken ${s.broken}`:''} · moved to table ${s.transferred}</div>
+      ${_eggAgeGroups(s)}
       ${_agedBanner(s,false)}
       ${s.available>0&&!s.aged?`<button class="btn bs bsm" style="margin-top:6px" onclick="openEggTransfer(0,'${pEsc(b)}')">🔄 Move to table eggs</button>`:''}
       ${_transferHistory(b)}
-      ${s.avgAge!=null&&s.avgAge>EGG_OLD_DAYS&&!s.aged?`<div style="font-size:11px;color:var(--c);font-weight:700;margin-top:4px">⚠️ Eggs older than ${EGG_OLD_DAYS} days hatch noticeably worse — set or sell the oldest first.</div>`:''}
+
     </div>`;
   }).join('');
   const t=tableStockTotal();
@@ -13369,17 +13396,64 @@ function _fillFeedBuyOpts(){
 // ════════ INCUBATOR: SOURCE, CANDLING, READINGS, PERFORMANCE ════════
 function updIncSource(){
   const t=document.getElementById('inc-type').value,box=document.getElementById('inc-src-info'),wrap=document.getElementById('inc-src-wrap');
-  if(t==='customer'){ wrap.style.display='none'; box.style.display='none'; return; }
+  const pk=document.getElementById('inc-picks'),hidePk=()=>{ pk.style.display='none'; pk.innerHTML=''; pk.dataset.key='\u0000'; };
+  if(t==='customer'){ wrap.style.display='none'; box.style.display='none'; hidePk(); return; }
   wrap.style.display='block';
   const src=document.getElementById('inc-src').value,breed=readBreed('inc-breed','inc-breed-other');
-  if(src!=='stock'||!breed){ box.style.display='none'; return; }
-  const s=fertileStock(breed),n=parseInt(document.getElementById('inc-count').value)||0,age=n?ageOfNext(breed,n):s.avgAge;
+  if(src!=='stock'||!breed){ box.style.display='none'; hidePk(); return; }
+  _renderIncPicks(breed);
+  const s=fertileStock(breed),n=parseInt(document.getElementById('inc-count').value)||0,pks=_incPicksRead(),pSumN=pks.reduce((a,x)=>a+x.n,0);
+  const age=pSumN?Math.round(pks.reduce((a,x)=>a+x.n*x.age,0)/pSumN*10)/10:s.avgAge;
   box.style.display='block';
   const over=n>s.available,old=age!=null&&age>EGG_OLD_DAYS;
   box.style.background=over||old?'var(--cl)':'var(--gl)'; box.style.color=over||old?'var(--c)':'var(--g)';
   box.innerHTML=`${pEsc(breed)} fertile eggs in store: <b>${s.available}</b>${s.committed?` (${s.committed} committed to orders)`:''}`+
-    (age!=null?`<br>${n?'Eggs being set':'Eggs in store'} average <b>${age} days</b> old${old?' — ⚠️ older than 7 days, expect a lower hatch rate':''}`:'')+
+    (s.cohorts.length?` · <b>${s.safe}</b> safe to incubate${s.aged?`, <b>${s.aged}</b> over ${EGG_TABLE_DAYS} days`:''}`:'')+
+    (age!=null?`<br>${pSumN?'Eggs picked':'Eggs in store'} average <b>${age} days</b> old${old?` — ⚠️ older than ${EGG_OLD_DAYS} days, expect a lower hatch rate`:''}`:'')+
     (over?`<br><b>⚠️ Only ${s.available} in store</b> — reduce the number, or choose "Bought in"`:'');
+}
+// ── Incubator: choose which collection days the eggs were picked from ──
+function _dayName(c){ return c.age===0?'Today':c.age===1?'Yesterday':fd(c.date).replace(/, \d{4}$/,''); }
+function _renderIncPicks(breed){
+  const el=document.getElementById('inc-picks'); if(!el) return;
+  if(el.dataset.key===breed){ _incPickSummary(); return; }
+  el.dataset.key=breed;
+  const s=fertileStock(breed);
+  if(!s.cohorts.length){ el.style.display='none'; el.innerHTML=''; return; }
+  el.style.display='block';
+  const rows=[...s.cohorts].reverse().map(c=>{ const t=eggAgeTag(c.age);
+    return `<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--bd)">
+      <div style="flex:1;font-size:12px;line-height:1.3"><b>${_dayName(c)}</b> <span style="color:var(--mt)">· ${c.age} day${c.age!==1?'s':''} · ${c.count} left</span><br>
+        <span style="font-size:10px;font-weight:700;color:${t.color}">${t.icon} ${t.txt}</span></div>
+      <input type="number" class="inc-pick" data-d="${c.date}" data-max="${c.count}" data-age="${c.age}" min="0" max="${c.count}" placeholder="0" inputmode="numeric" style="width:76px" oninput="_incPickChanged()"></div>`; }).join('');
+  el.innerHTML=`<div style="font-size:12px;font-weight:700;margin-bottom:2px">📅 Which days did you pick these eggs from?</div>
+    <div style="font-size:10px;color:var(--mt);margin-bottom:4px">Enter how many eggs came from each day. Eggs Set fills in by itself.</div>${rows}
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:6px"><span id="inc-pick-sum" style="font-size:12px"></span>
+    <button type="button" class="btn bs bsm" style="white-space:nowrap" onclick="_incFillFreshest()">Fill freshest first</button></div>`;
+  _incPickSummary();
+}
+function _incPicksRead(){
+  return [...document.querySelectorAll('#inc-picks .inc-pick')].map(i=>({d:i.dataset.d,n:Math.max(0,Math.round(+i.value||0)),max:+i.dataset.max,age:+i.dataset.age})).filter(x=>x.n>0);
+}
+function _incPickChanged(){
+  const sum=_incPicksRead().reduce((a,x)=>a+x.n,0);
+  document.getElementById('inc-count').value=sum||'';
+  updIncCalc();
+}
+function _incFillFreshest(){
+  const breed=readBreed('inc-breed','inc-breed-other'),n=parseInt(document.getElementById('inc-count').value)||0;
+  if(!n){ toast('Type the number of eggs in "Eggs Set" first'); return; }
+  const m=new Map(freshestPicks(breed,n).map(x=>[x.d,x.n]));
+  document.querySelectorAll('#inc-picks .inc-pick').forEach(i=>{ i.value=m.get(i.dataset.d)||''; });
+  _incPickChanged();
+}
+function _incPickSummary(){
+  const el=document.getElementById('inc-pick-sum'); if(!el) return;
+  const p=_incPicksRead(),sum=p.reduce((a,x)=>a+x.n,0),n=parseInt(document.getElementById('inc-count').value)||0;
+  if(!sum){ el.innerHTML='<span style="color:var(--mt)">No days picked yet</span>'; return; }
+  const avg=Math.round(p.reduce((a,x)=>a+x.n*x.age,0)/sum*10)/10,over=p.filter(x=>x.n>x.max).length,old=p.filter(x=>x.age>EGG_TABLE_DAYS).reduce((a,x)=>a+x.n,0);
+  el.innerHTML=`Picked <b>${sum}</b> · avg <b>${avg}d</b>`+(old?` · <b style="color:var(--c)">${old} too old</b>`:'')+
+    (over?` · <b style="color:var(--c)">more than is left on ${over} day${over>1?'s':''}</b>`:'')+(n&&n!==sum?` · <b style="color:var(--c)">Eggs Set says ${n}</b>`:'');
 }
 function openCandle(id,stage){
   const r=(C.incubator||[]).find(x=>x.id===id); if(!r) return;
@@ -13551,6 +13625,20 @@ function _frostLine(p,st){
     <a href="#" style="color:var(--p);margin-left:4px" onclick="askAssistant(${JSON.stringify(`A low of ${f.min}°C is forecast. How do I protect my ${p.crop} (${st}) from frost tonight?`).replace(/"/g,'&quot;')});return false">🩺 Ask</a></div>`;
 }
 
+// Fertile eggs grouped by age: safe to incubate (≤ EGG_TABLE_DAYS) and too old, one row per collection day
+function _eggAgeGroups(s){
+  if(!s||!s.cohorts.length) return '';
+  const newest=[...s.cohorts].reverse(),ok=newest.filter(c=>c.age<=EGG_TABLE_DAYS),old=newest.filter(c=>c.age>EGG_TABLE_DAYS);
+  const row=c=>{ const t=eggAgeTag(c.age);
+    return `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 2px;border-bottom:1px solid var(--bd);font-size:12px">
+      <span>${_dayName(c)} <span style="color:var(--mt);font-size:11px">· ${c.age} day${c.age!==1?'s':''} old</span></span>
+      <span style="display:flex;align-items:center;gap:8px"><b>${c.count}</b><span style="font-size:10px;font-weight:700;color:${t.color};background:${t.bg};border-radius:10px;padding:1px 7px;white-space:nowrap">${t.icon} ${t.txt}</span></span></div>`; };
+  const head=(txt,n,color)=>`<div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:${color};margin:10px 0 2px"><span>${txt}</span><span>${n} egg${n!==1?'s':''}</span></div>`;
+  return `<div style="margin-top:6px">
+    ${head(`✅ Safe to incubate (0–${EGG_TABLE_DAYS} days)`,s.safe,'var(--g)')}${ok.length?ok.map(row).join(''):'<div style="font-size:11px;color:var(--mt);padding:4px 2px">None — collect fresh eggs before setting</div>'}
+    ${old.length?head(`⚠️ Too old — convert to table (${EGG_TABLE_DAYS+1}+ days)`,s.aged,'var(--c)')+old.map(row).join(''):''}
+    ${s.agingTomorrow?`<div style="font-size:11px;font-weight:700;color:var(--a);background:var(--al);border-radius:6px;padding:5px 8px;margin-top:6px">⏳ ${s.agingTomorrow} egg${s.agingTomorrow!==1?'s':''} turn ${EGG_TABLE_DAYS+1} days old tomorrow — set or sell them today</div>`:''}</div>`;
+}
 function _agedBanner(s,dark){
   if(!s||!s.aged) return '';
   return dark?`<div style="background:rgba(255,138,128,.18);border:1px solid rgba(255,138,128,.4);border-radius:6px;padding:6px 8px;margin-top:6px">
@@ -13683,7 +13771,9 @@ function _renderEggTracker(){
     ${line(x.colSince?'Collected since '+fd(x.colSince).replace(/, \d{4}$/,''):'Collected',x.allCol,fCr(x.allCol))}${line(x.colSince?'Sold since then':'Sold',x.allSold,fCr(x.allSold))}
     ${isFer&&x.inc?line('Into incubator',x.inc,fCr(x.inc)):''}
     ${line('Available',x.avail,fCr(Math.max(0,x.avail)),'#A8E6CF')}
-    ${isFer?`<div style="border-top:1px solid rgba(255,255,255,.15);margin-top:4px">${line('Avg. age (FIFO)',x.age!=null?x.age+'d':'—','',x.age!=null?(x.age<=EGG_OLD_DAYS?'#A8E6CF':'#FF8A80'):'')}</div>`:''}
+    ${isFer?`<div style="border-top:1px solid rgba(255,255,255,.15);margin-top:4px">${line('Avg. age',x.age!=null?x.age+'d':'—','',x.age!=null?(x.age<=EGG_OLD_DAYS?'#A8E6CF':x.age<=EGG_TABLE_DAYS?'#FFD180':'#FF8A80'):'')}
+      ${x.st.cohorts.length?line(`Safe to incubate (≤${EGG_TABLE_DAYS}d)`,x.st.safe,'','#A8E6CF')+line(`Too old (${EGG_TABLE_DAYS+1}d+)`,x.st.aged,'',x.st.aged?'#FF8A80':''):''}
+      ${x.st.agingTomorrow?`<div style="font-size:9px;color:#FFD180;margin-top:3px">⏳ ${x.st.agingTomorrow} turn too old tomorrow</div>`:''}</div>`:''}
     <div class="mf-money" style="border-top:1px solid rgba(255,255,255,.15);margin-top:4px">${line('Revenue',fm(x.allRev),'','#A8E6CF')}</div>
     ${isFer?_agedBanner(x.st,true):''}</div>`;
   const allHtml=`<div style="background:linear-gradient(135deg,#1A3A5C,#0F2840);border-radius:9px;padding:12px;color:#fff;margin-bottom:12px">
@@ -14890,7 +14980,7 @@ function buildFarmContext(){
     if(done.length) L.push(`Recent hatch results: `+done.map(r=>`${batchName(r)} ${Math.round((r.hatched||0)/r.egg_count*100)}% (${r.hatched}/${r.egg_count})`).join('; ')+'.');
     // ── Egg stock ──
     sec('Egg stock');
-    stockBreeds().forEach(b=>{ const s=fertileStock(b); L.push(`- ${breedTitle(b)} fertile: ${n(s.available)} in store${s.avgAge!=null?`, average ${s.avgAge} days old`:''}${s.aged?`, ${s.aged} older than ${EGG_TABLE_DAYS} days`:''}${s.committed?`, ${s.committed} committed to orders`:''}.`); });
+    stockBreeds().forEach(b=>{ const s=fertileStock(b); L.push(`- ${breedTitle(b)} fertile: ${n(s.available)} in store${s.avgAge!=null?`, average ${s.avgAge} days old`:''}${s.cohorts.length?`, ${s.safe} safe to incubate (≤${EGG_TABLE_DAYS} days)`:''}${s.aged?`, ${s.aged} older than ${EGG_TABLE_DAYS} days (should become table eggs)`:''}${s.committed?`, ${s.committed} committed to orders`:''}.`); });
     L.push(`- Table eggs (all flocks): ${n(tableStockTotal())} in store.`);
     // ── Feed ──
     const fs=allFeedStocks();
