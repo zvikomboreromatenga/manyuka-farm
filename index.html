@@ -11017,8 +11017,10 @@ async function saveIncubator(){
       if(eggs>st.available){toast(`Only ${st.available} ${breed} fertile eggs in store — choose "Bought in" if these came from elsewhere`,4500);return;}
       let picks=_incPicksRead();
       if(!picks.length&&st.cohorts.length){
-        if(!await uiConfirm(`You didn't choose which days these ${eggs} eggs were picked from.\n\nRecord them as the freshest eggs in store?`)) return;
-        picks=freshestPicks(breed,eggs).map(x=>({...x,max:x.n,age:pDays(x.d,todayS())}));
+        if(!await uiConfirm(`You didn't choose which days these ${eggs} eggs were picked from.\n\nRecord them as the oldest eggs still good to hatch (${EGG_TABLE_DAYS} days or less)?`)) return;
+        picks=oldestEligiblePicks(breed,eggs).map(x=>({...x,max:x.n,age:pDays(x.d,todayS())}));
+        const got=picks.reduce((a,x)=>a+x.n,0);
+        if(got<eggs){toast(`Only ${got} eggs in store are ${EGG_TABLE_DAYS} days old or less — choose the days yourself to set older ones`,5500);return;}
       }
       const pSumN=picks.reduce((a,x)=>a+x.n,0);
       if(picks.length&&pSumN!==eggs){toast(`The days picked add up to ${pSumN} eggs but Eggs Set is ${eggs} — make them match`,5000);return;}
@@ -13001,10 +13003,11 @@ function ageOfNext(breed,n){
   for(const c of st.cohorts){ if(need<=0) break; const t=Math.min(need,c.count); sum+=t*c.age; got+=t; need-=t; }
   return got?Math.round(sum/got*10)/10:null;
 }
-// Freshest-first picks for n eggs: [{d,n}]
-function freshestPicks(breed,n){
+// Selling and setting eggs: the oldest eggs that are still good to hatch (≤ EGG_TABLE_DAYS) go first,
+// so stock is used before it gets too old. Too-old eggs are never filled in.
+function oldestEligiblePicks(breed,n){
   const out=[]; let need=n;
-  [...fertileStock(breed).cohorts].reverse().forEach(c=>{ if(need<=0) return; const t=Math.min(need,c.count); out.push({d:c.date,n:t}); need-=t; });
+  fertileStock(breed).cohorts.filter(c=>c.age<=EGG_TABLE_DAYS).forEach(c=>{ if(need<=0) return; const t=Math.min(need,c.count); out.push({d:c.date,n:t}); need-=t; });
   return out;
 }
 function stockBreeds(){
@@ -13522,7 +13525,7 @@ function updIncSource(){
     (over?`<br><b>⚠️ Only ${s.available} in store</b> — reduce the number, or choose "Bought in"`:'');
 }
 // ── Fertile egg sales: which collection days the eggs come from ──
-// Filled with the freshest eggs to match the quantity; changing any day's number stops the auto-fill.
+// Filled with the oldest eggs still good to hatch to match the quantity; changing any day's number stops the auto-fill.
 function _saleEggs(){
   const mode=(document.getElementById('s-sell-mode')||{value:'egg'}).value,q=parseInt(document.getElementById('sq').value)||0;
   if(mode==='crate') return q*CRATE;
@@ -13548,15 +13551,15 @@ function _pickerSync(elId,breed,need){
           <span style="font-size:10px;font-weight:700;color:${t.color}">${t.icon} ${t.txt}</span></div>
         <input type="number" class="egg-pick" data-d="${c.date}" data-max="${c.count}" data-age="${c.age}" min="0" max="${c.count}" placeholder="0" inputmode="numeric" style="width:76px" oninput="_pickerEdited('${elId}')"></div>`; }).join('');
     el.innerHTML=`<div style="font-size:12px;font-weight:700;margin-bottom:2px">📅 Which days are these eggs from?</div>
-      <div style="font-size:10px;color:var(--mt);margin-bottom:4px">Filled in with the freshest eggs — change the numbers if you packed others.</div>${rows}
+      <div style="font-size:10px;color:var(--mt);margin-bottom:4px">Filled in with the oldest eggs still good to hatch (${EGG_TABLE_DAYS} days or less) — change the numbers if you packed others.</div>${rows}
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:6px"><span class="pick-sum" style="font-size:12px"></span>
-      <button type="button" class="btn bs bsm" style="white-space:nowrap" onclick="_pickerFresh('${elId}')">Fill freshest first</button></div>`;
+      <button type="button" class="btn bs bsm" style="white-space:nowrap" onclick="_pickerFresh('${elId}')">Fill oldest eligible first</button></div>`;
   }
   if(!el.dataset.manual&&el.dataset.filled!==String(need)) _pickerFill(el,breed,need);
   _pickerSummary(el);
 }
 function _pickerFill(el,breed,need){
-  const m=new Map(freshestPicks(breed,need).map(x=>[x.d,x.n]));
+  const m=new Map(oldestEligiblePicks(breed,need).map(x=>[x.d,x.n]));
   el.querySelectorAll('.egg-pick').forEach(i=>{ i.value=m.get(i.dataset.d)||''; });
   el.dataset.filled=String(need);
 }
@@ -13569,7 +13572,9 @@ function _pickerRead(el){
 function _pickerSummary(el){
   const box=el.querySelector('.pick-sum'); if(!box) return;
   const p=_pickerRead(el),sum=p.reduce((a,x)=>a+x.n,0),need=+el.dataset.need||0;
-  if(!sum){ box.innerHTML='<span style="color:var(--mt)">No days picked</span>'; return; }
+  const short=!el.dataset.manual&&need>sum;   // auto-fill ran out of eggs young enough to hatch
+  if(!sum){ box.innerHTML=short?`<b style="color:var(--c)">No eggs ${EGG_TABLE_DAYS} days old or less in store</b>`:'<span style="color:var(--mt)">No days picked</span>'; return; }
+  if(short){ box.innerHTML=`<b style="color:var(--c)">Only ${sum} eggs are ${EGG_TABLE_DAYS} days old or less</b> — the other ${need-sum} would be too old to sell as fertile`; return; }
   const avg=Math.round(p.reduce((a,x)=>a+x.n*x.age,0)/sum*10)/10,old=p.filter(x=>x.age>EGG_TABLE_DAYS).reduce((a,x)=>a+x.n,0),over=p.filter(x=>x.n>x.max).length;
   box.innerHTML=`Picked <b>${sum}</b> · avg <b>${avg}d</b>`+(old?` · <b style="color:var(--c)">${old} too old</b>`:'')+
     (over?` · <b style="color:var(--c)">more than is left on ${over} day${over>1?'s':''}</b>`:'')+(need&&need!==sum?` · <b style="color:var(--c)">quantity is ${need}</b>`:'');
@@ -13600,9 +13605,9 @@ function _renderIncPicks(breed){
         <span style="font-size:10px;font-weight:700;color:${t.color}">${t.icon} ${t.txt}</span></div>
       <input type="number" class="inc-pick" data-d="${c.date}" data-max="${c.count}" data-age="${c.age}" min="0" max="${c.count}" placeholder="0" inputmode="numeric" style="width:76px" oninput="_incPickChanged()"></div>`; }).join('');
   el.innerHTML=`<div style="font-size:12px;font-weight:700;margin-bottom:2px">📅 Which days did you pick these eggs from?</div>
-    <div style="font-size:10px;color:var(--mt);margin-bottom:4px">Enter how many eggs came from each day. Eggs Set fills in by itself.</div>${rows}
+    <div style="font-size:10px;color:var(--mt);margin-bottom:4px">Enter how many eggs came from each day — set the oldest eggs still good to hatch first, so fewer end up as table eggs. Eggs Set fills in by itself.</div>${rows}
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:6px"><span id="inc-pick-sum" style="font-size:12px"></span>
-    <button type="button" class="btn bs bsm" style="white-space:nowrap" onclick="_incFillFreshest()">Fill freshest first</button></div>`;
+    <button type="button" class="btn bs bsm" style="white-space:nowrap" onclick="_incFillOldest()">Fill oldest eligible first</button></div>`;
   _incPickSummary();
 }
 function _incPicksRead(){
@@ -13613,10 +13618,11 @@ function _incPickChanged(){
   document.getElementById('inc-count').value=sum||'';
   updIncCalc();
 }
-function _incFillFreshest(){
+function _incFillOldest(){
   const breed=readBreed('inc-breed','inc-breed-other'),n=parseInt(document.getElementById('inc-count').value)||0;
   if(!n){ toast('Type the number of eggs in "Eggs Set" first'); return; }
-  const m=new Map(freshestPicks(breed,n).map(x=>[x.d,x.n]));
+  const picks=oldestEligiblePicks(breed,n),got=picks.reduce((a,x)=>a+x.n,0),m=new Map(picks.map(x=>[x.d,x.n]));
+  if(got<n) toast(`Only ${got} eggs in store are ${EGG_TABLE_DAYS} days old or less`,4500);
   document.querySelectorAll('#inc-picks .inc-pick').forEach(i=>{ i.value=m.get(i.dataset.d)||''; });
   _incPickChanged();
 }

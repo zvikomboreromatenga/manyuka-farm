@@ -121,9 +121,11 @@ test('fertile stock: eggs promised to open orders are not free to sell', () => {
   assert.equal(s.free, 36);
 });
 
-test('freshest-first picks take the newest days first', () => {
-  setData({ eggs: baEggs({ 0: 10, 2: 10, 9: 10 }) });
-  assert.deepEqual(call(`freshestPicks('${BA}', 15)`), [{ d: ago(0), n: 10 }, { d: ago(2), n: 5 }]);
+test('selling and setting: picks start with the oldest eggs still good to hatch, never too-old ones', () => {
+  setData({ eggs: baEggs({ 0: 10, 4: 10, 9: 10, 10: 10, 14: 10 }) });
+  assert.deepEqual(call(`oldestEligiblePicks('${BA}', 25)`), [{ d: ago(10), n: 10 }, { d: ago(9), n: 10 }, { d: ago(4), n: 5 }]);
+  // asking for more than the eligible eggs stops short instead of using the 14-day eggs
+  assert.equal(call(`oldestEligiblePicks('${BA}', 100)`).reduce((s, x) => s + x.n, 0), 40);
 });
 
 // ─────────────────────────── Table egg stock ───────────────────────────
