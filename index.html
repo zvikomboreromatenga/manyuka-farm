@@ -2466,19 +2466,24 @@ function applyQueue(){
 // actions (like a sale that also adjusts a flock count) get approved or
 // rejected as a single atomic unit rather than partially.
 let _approvalBatch = null;
+// When true, brand-new records (upsert) are held for approval too — used for
+// things that need sign-off even though they're new, like a $0 sale.
+let _approvalGateNew = false;
 
-async function withApproval(actionLabel, fn){
+async function withApproval(actionLabel, fn, opts){
   if(!_currentUser || _currentUser.role==='main_admin' || _currentUser.is_demo){
     await fn();
     return false; // executed immediately, nothing to wait on
   }
   _approvalBatch = [];
+  _approvalGateNew = !!(opts&&opts.gateNew);
   let queued=false;
   try{
     await fn();
   } finally {
     const batch = _approvalBatch;
     _approvalBatch = null;
+    _approvalGateNew = false;
     if(batch && batch.length){
       await submitPendingChange({
         table_name: batch[0].table,
@@ -2499,6 +2504,10 @@ async function upsert(table, record){
   const tableCols = TABLE_COLS[table] || [];
   if(!record.created_by && tableCols.includes('created_by')){
     record.created_by = _currentUser ? _currentUser.username : 'admin';
+  }
+  if(_approvalBatch && _approvalGateNew){
+    _approvalBatch.push({op:'upsert', table, record:{...record}});
+    return;
   }
 
   // New data entry is never gated — only edits (patch) and deletions go
@@ -5395,7 +5404,7 @@ async function saveSale(){
   const isCar=item==='car_hire';
   const pay=document.getElementById('s-pay').value;
 
-  let rec;
+  let rec, freeSale=false, freeReason='';
   if(isCar){
     const amt=parseFloat(document.getElementById('car-hire-amt').value)||0;
     if(amt<=0){toast('Enter a hire amount');return;}
@@ -5421,9 +5430,13 @@ async function saveSale(){
     document.getElementById('car-fuel-end').value='full';
   } else {
     const a=parseFloat(document.getElementById('sa').value)||0;
-    if(a<=0){toast('Enter quantity and price');return;}
     const isEgg=item==='fertile_eggs'||item==='table_eggs';
     const mode=isEgg?(document.getElementById('s-sell-mode')||{value:'egg'}).value:'unit';
+    // A price typed as 0 (not left blank) = free sale, e.g. a replacement. Needs a reason + approval.
+    const priceEl=document.getElementById(isEgg&&mode==='unit'?'s-unit-price':'s-uprice');
+    const priceRaw=priceEl?String(priceEl.value).trim():'';
+    freeSale=a===0&&priceRaw!==''&&parseFloat(priceRaw)===0;
+    if(a<0||(a===0&&!freeSale)){toast('Enter quantity and price (type 0 as the price for a free replacement)');return;}
     const qtyInput=parseInt(document.getElementById('sq').value)||1;
     let eggs;
     if(isEgg&&mode==='crate') eggs=qtyInput*CRATE;
@@ -5448,6 +5461,14 @@ async function saveSale(){
     if((item==='chicks'||item==='live_birds'||item==='produce'||item==='fertile_eggs')&&!_attachSaleSource(rec,item)) return;
     if(item==='fertile_eggs'){ const pk=await _pickerCheck('s-picks',eggs,'sell'); if(pk===null) return; if(pk.length) rec.egg_picks=pk;
       const sp=document.getElementById('s-picks'); sp.dataset.key=''; sp.dataset.manual=''; }
+    if(freeSale){
+      const needsOk=_currentUser&&_currentUser.role!=='main_admin'&&!_currentUser.is_demo;
+      const r=await uiPrompt(`This is a $0 sale — the stock still goes out but no money comes in. Why is it free? (e.g. replacing 10 bad eggs from last week's order)${needsOk?' An admin will need to approve it.':''}`,'',{multiline:true,ok:'Continue'});
+      freeReason=(r||'').trim();
+      if(!freeReason){ toast('A $0 sale needs a reason'); return; }
+      rec.notes=`FREE ($0) — ${freeReason}${rec.notes?' · '+rec.notes:''}`;
+      rec.payment_method='other';
+    }
     document.getElementById('sq').value='1';
     document.getElementById('s-uprice').value='';
     document.getElementById('sa').value='0';
@@ -5472,7 +5493,7 @@ async function saveSale(){
 
   const isEgg=item==='fertile_eggs'||item==='table_eggs';
   const saleLabel=isCar?`Car Hire — $${rec.amount.toFixed(2)}${rec.buyer?' — '+rec.buyer:''}`
-    :`Sale — ${ITEM_LABELS[item]||item} ×${rec.qty}${rec.buyer?' to '+rec.buyer:''}`;
+    :`${freeSale?'$0 Sale':'Sale'} — ${ITEM_LABELS[item]||item} ×${rec.qty}${rec.buyer?' to '+rec.buyer:''}${freeSale?' — Reason: '+freeReason:''}`;
 
   const wasQueued = await withApproval(saleLabel, async()=>{
     await upsert('sales',rec);
@@ -5494,7 +5515,7 @@ async function saveSale(){
         count:rec.qty,cause:'sold',notes:`Sale — ${rec.buyer||''}`.trim().replace(/—\s*$/,'')};
       await upsert('goat_mortality',mortRec);
     }
-  });
+  }, {gateNew:freeSale});
   if(wasQueued) return;
 
   if(isCar){
@@ -6429,6 +6450,10 @@ async function approvePendingChange(pendingId){
       const ops = p.payload ? (typeof p.payload==='string'?JSON.parse(p.payload):p.payload) : [];
       const tbls=new Set(p.action==='move_task'?['admin_tasks']:(Array.isArray(ops)?ops.map(o=>o.table):[]));
       for(const t of tbls){ try{ await _syncTable(t); }catch(e){} }
+      // New records (e.g. a $0 sale): if the database didn't add them itself, add them now
+      if(Array.isArray(ops)) for(const op of ops){
+        if(op.op==='upsert'&&op.record&&!(C[op.table]||[]).some(r=>String(r.id)===String(op.record.id))) await upsert(op.table, op.record);
+      }
     }
     localPatch('pending_changes', pendingId, {status:'approved', resolved_by:_currentUser.id,
       resolved_by_name:_currentUser.display_name||_currentUser.username, resolved_at:nowISO()});
