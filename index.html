@@ -930,7 +930,8 @@ body.worker .tbar .tgrid { grid-template-columns: repeat(2,1fr) !important; }
 
   <div class="stitle sm">Egg Log</div><div id="lBAEggs" class="rl" style="margin-bottom:12px"></div>
   <hr class="sdiv"><div class="stitle sm">🪦 Mortality Log</div><div id="lBAMort" class="rl" style="margin-bottom:12px"></div>
-  <hr class="sdiv"><div class="stitle sm">🐓 Cock Sales Log</div><div id="lBACockSales" class="rl"></div>
+  <hr class="sdiv"><div class="stitle sm">🐓 Cock Sales Log</div><div id="lBACockSales" class="rl" style="margin-bottom:12px"></div>
+  <hr class="sdiv"><div class="stitle sm">💔 Breakage Log</div><div id="lBABreak" class="rl"></div>
 </div>
 
 <!-- LAYER EGGS -->
@@ -973,7 +974,8 @@ body.worker .tbar .tgrid { grid-template-columns: repeat(2,1fr) !important; }
   <hr class="sdiv">
   <div class="stitle sm">Collection Log</div><div id="lLayerEggs" class="rl" style="margin-bottom:12px"></div>
   <div class="stitle sm">Layer Sales</div><div id="lLayerSales" class="rl" style="margin-bottom:12px"></div>
-  <hr class="sdiv"><div class="stitle sm">🪦 Mortality Log</div><div id="lLayerMort" class="rl"></div>
+  <hr class="sdiv"><div class="stitle sm">🪦 Mortality Log</div><div id="lLayerMort" class="rl" style="margin-bottom:12px"></div>
+  <hr class="sdiv"><div class="stitle sm">💔 Breakage Log</div><div id="lLayerBreak" class="rl"></div>
 </div>
 
 <!-- INCUBATOR -->
@@ -5113,7 +5115,16 @@ function openPostBreakage(context){
   document.getElementById('pb-count').value='';
   document.getElementById('pb-date').value='';
   document.getElementById('pb-notes').value='';
+  document.getElementById('pb-notes-err').style.display='none';
   om('mPostBreakage');
+}
+// Quick-pick reason: fills the box, keeping anything already typed after it
+function pbReason(txt){
+  const el=document.getElementById('pb-notes');
+  const cur=el.value.trim();
+  el.value=cur?txt+' — '+cur.replace(/^(Dropped|Cracked in storage|Broken in transport\/delivery|Pests \/ rats)( — )?/,''):txt;
+  document.getElementById('pb-notes-err').style.display='none';
+  el.focus();
 }
 
 async function savePostBreakage(){
@@ -5121,10 +5132,11 @@ async function savePostBreakage(){
   if(count<1){toast('Enter a valid number of broken eggs');return;}
   const type=document.getElementById('pb-type').value; // 'fertile' or 'table'
   const dateVal=document.getElementById('pb-date').value||todayS();
-  const notes=document.getElementById('pb-notes').value.trim()||null;
+  const notes=document.getElementById('pb-notes').value.trim();
+  if(!notes){ document.getElementById('pb-notes-err').style.display='block'; toast('Say why these eggs broke'); return; }
   const rec={id:uid(),date:dateVal,created_at:nowISO(),source:type,count,notes};
   cm('mPostBreakage');
-  const wasQueued=await withApproval(`Log Egg Breakage — ${count} ${type}`, async()=>{ await upsert('egg_breakages',rec); });
+  const wasQueued=await withApproval(`Log Egg Breakage — ${count} ${type} — ${notes}`, async()=>{ await upsert('egg_breakages',rec); });
   if(wasQueued) return;
   toast(`Breakage logged: ${count} ${type==='fertile'?'fertile':'table'} eggs — subtracted from available stock`);
 }
@@ -7534,6 +7546,50 @@ function rBA(){
     if(!cockSales.length) csEl.innerHTML='<div class="empty"><div class="ei">🐓</div><p>No cock sales recorded</p></div>';
     else csEl.innerHTML=_cap('ba-cocks',cockSales,'lBACockSales').map(r=>`<div class="ri" style="background:var(--al);border-color:#FAC775;margin-bottom:0"><div style="flex:1"><div class="rtt">🐓 ${r.count} Cock(s) Sold <span class="tag tba" style="margin-left:4px">Sale</span></div><div class="rm">${fd(r.date)}${r.notes?' · '+pEsc(r.notes):''}</div></div><button class="btn bd2 bsm" onclick="delBtn(this)" data-table="bird_mortality" data-id="${r.id}" data-label="Cock sale">×</button></div>`).join('');
   }
+  renderBreakageLog('lBABreak','ba-break');
+}
+
+// ── Breakage Log: every broken egg in one place, with running counts ──
+// Two sources: "Report Breakage" entries (after grading) and the broken eggs typed in
+// when eggs are logged at collection. Stock corrections share the breakage table but
+// aren't breakages, so they're left out.
+function _breakageRows(){
+  const rows=(C.egg_breakages||[]).filter(_notFix).map(r=>({id:r.id,date:gd(r),created_at:r.created_at,count:pNum(r.count)||0,
+    kind:r.source==='fertile'?'fertile':'table',where:'report',notes:r.notes,created_by:r.created_by}));
+  (C.eggs||[]).forEach(r=>{
+    const parts=[['fertile',r.brk_hatchery],['table',r.brk_table],['general',r.brk_general]];
+    parts.forEach(([kind,n])=>{ n=pNum(n)||0; if(n>0) rows.push({id:r.id+':'+kind,date:gd(r),created_at:r.created_at,count:n,kind,where:'collection',
+      flock:'Black Australorps',notes:r.notes,created_by:r.created_by}); });
+  });
+  (C.flock_eggs||[]).forEach(r=>{ const n=pNum(r.broken)||0; if(n>0){ const fl=(C.flocks||[]).find(x=>x.id===r.flock_id);
+    rows.push({id:r.id+':flock',date:gd(r),created_at:r.created_at,count:n,kind:'general',where:'collection',flock:fl?fl.name:'Flock',notes:r.notes,created_by:r.created_by}); } });
+  return rows;
+}
+function _breakageTotals(){
+  const rows=_breakageRows();
+  const t=todayS(), d7=addDays(t,-6), mo=t.slice(0,7);
+  const sum=f=>rows.filter(f).reduce((s,r)=>s+r.count,0);
+  return {rows,
+    today:sum(r=>r.date===t), week:sum(r=>r.date>=d7&&r.date<=t), month:sum(r=>String(r.date).slice(0,7)===mo), all:sum(()=>true),
+    collection:sum(r=>r.where==='collection'), report:sum(r=>r.where==='report'),
+    fertile:sum(r=>r.kind==='fertile'), table:sum(r=>r.kind==='table'), general:sum(r=>r.kind==='general')};
+}
+function renderBreakageLog(containerId,key){
+  const el=document.getElementById(containerId);
+  if(!el) return;
+  const T=_breakageTotals();
+  const tile=(n,l)=>`<div style="background:#FFF3E0;border-radius:6px;padding:6px 4px;text-align:center"><div style="font-size:15px;font-weight:700;color:#BF360C">${n}</div><div style="font-size:9px;color:var(--mt);font-weight:700;text-transform:uppercase">${l}</div></div>`;
+  const head=`<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:5px">${tile(T.today,'Today')}${tile(T.week,'Last 7 days')}${tile(T.month,'This month')}${tile(T.all,'All time')}</div>
+    <div style="font-size:11px;color:var(--mt);margin-bottom:8px">All time: ${T.collection} at collection · ${T.report} reported later &nbsp;|&nbsp; 🥚 ${T.fertile} fertile · 🍳 ${T.table} table${T.general?` · 📦 ${T.general} general`:''}</div>`;
+  const rows=[...T.rows].sort((a,b)=>String(b.date).localeCompare(String(a.date))||new Date(b.created_at)-new Date(a.created_at));
+  if(!rows.length){ el.innerHTML=head+'<div class="empty"><div class="ei">✅</div><p>No breakages recorded</p></div>'; return; }
+  const kindTxt={fertile:'fertile',table:'table',general:''};
+  el.innerHTML=head+_cap(key,rows,containerId).map(r=>{
+    const tag=r.where==='collection'?`<span class="tag" style="background:var(--al);color:var(--a);margin-left:4px">At collection${r.flock?' · '+pEsc(r.flock):''}</span>`:`<span class="tag" style="background:#FFE0CC;color:#BF360C;margin-left:4px">Reported</span>`;
+    const why=r.notes?pEsc(r.notes):(r.where==='collection'?'<i>no note on the egg log</i>':'<i>no reason given</i>');
+    const del=r.where==='report'?`<button class="btn bd2 bsm" onclick="delBtn(this)" data-table="egg_breakages" data-id="${r.id}" data-label="Egg breakage">×</button>`:'';
+    return `<div class="ri" style="background:#FFF8F3;border-color:#FFCCBC;margin-bottom:0"><div style="flex:1"><div class="rtt">💔 ${r.count} ${kindTxt[r.kind]}${kindTxt[r.kind]?' ':''}egg${r.count==1?'':'s'} broken${tag}</div><div class="rm">${fd(r.date)} · ${why}${r.created_by?' · by '+pEsc(whoName(r.created_by)):''}</div></div>${del}</div>`;
+  }).join('');
 }
 
 function rLayer(){
@@ -7586,6 +7642,7 @@ function rLayer(){
     if(!mort.length) elm.innerHTML='<div class="empty"><div class="ei">✅</div><p>No layer mortality recorded</p></div>';
     else elm.innerHTML=_cap('layer-mort',mort,'lLayerMort').map(r=>`<div class="mort-card ri" style="margin-bottom:0"><div style="flex:1"><div class="rtt">🪦 ${r.count} Layer hen(s) — ${pEsc(r.cause)}</div><div class="rm">${fd(r.date)}${r.notes?' · '+pEsc(r.notes):''}</div></div><button class="btn bd2 bsm" onclick="delBtn(this)" data-table="bird_mortality" data-id="${r.id}" data-label="Bird mortality">×</button></div>`).join('');
   }
+  renderBreakageLog('lLayerBreak','layer-break');
 }
 
 function rGoats(){
@@ -15422,7 +15479,7 @@ function _fieldVal(k,v){
 function _tblLabel(t){ return ({sales:'Sale',expenses:'Expense',eggs:'BA egg log',layer_eggs:'Layer egg log',flock_eggs:'Flock egg log',orders:'Order',
   incubator:'Incubator batch',bird_mortality:'Bird death record',goat_mortality:'Goat death record',flocks:'Flock',flock_moves:'Move to flock',
   herds:'Herd',herd_births:'Birth record',herd_events:'Herd record',plantings:'Planting',crop_logs:'Crop record',customers:'Customer',
-  vaccinations:'Vaccination',cash_ledger:'Cash entry',ba_count:'BA count',layer_count:'Layer count',goat_count:'Goat count',egg_transfers:'Egg transfer'})[t]||t.replace(/_/g,' '); }
+  vaccinations:'Vaccination',cash_ledger:'Cash entry',ba_count:'BA count',layer_count:'Layer count',goat_count:'Goat count',egg_transfers:'Egg transfer',egg_breakages:'Egg breakage'})[t]||t.replace(/_/g,' '); }
 // What deleting this record will change, in plain words
 function _deleteEffect(t,r){
   if(t==='sales') return `${fm(r.amount||0)} of income${r.amount_paid!=null&&r.amount_paid<r.amount?` (${fm(r.amount_paid)} received)`:''} will be removed from sales, cash and reports${r.batch_id?'; the chicks go back to their batch':''}${r.qty&&/egg/.test(r.item||'')?`; ${r.qty} eggs go back into stock`:''}.`;
@@ -15985,7 +16042,16 @@ function _warnSchema(table,col){
   </div>
   <div class="fg"><label>Number of Eggs Broken</label><input type="number" id="pb-count" placeholder="e.g. 6" min="1"></div>
   <div class="fg"><label>Date <span style="font-size:11px;opacity:0.7">(defaults to today)</span></label><input type="date" id="pb-date"></div>
-  <div class="fg"><label>Notes</label><input type="text" id="pb-notes" placeholder="e.g. Dropped during delivery"></div>
+  <div class="fg"><label>Why did they break? <span style="color:var(--c)">(required)</span></label>
+    <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:5px">
+      <button type="button" class="btn bsm" style="background:#FFE0CC;color:#BF360C;border:none" onclick="pbReason('Dropped')">Dropped</button>
+      <button type="button" class="btn bsm" style="background:#FFE0CC;color:#BF360C;border:none" onclick="pbReason('Cracked in storage')">Cracked in storage</button>
+      <button type="button" class="btn bsm" style="background:#FFE0CC;color:#BF360C;border:none" onclick="pbReason('Broken in transport/delivery')">Transport</button>
+      <button type="button" class="btn bsm" style="background:#FFE0CC;color:#BF360C;border:none" onclick="pbReason('Pests / rats')">Pests</button>
+    </div>
+    <textarea id="pb-notes" placeholder="e.g. Tray slipped while loading the car for the Harare delivery"></textarea>
+    <div id="pb-notes-err" style="display:none;font-size:11px;color:var(--c);margin-top:3px">Say why these eggs broke</div>
+  </div>
   <button class="btn bp bw" style="background:#BF360C" onclick="savePostBreakage()">Log Breakage</button>
 </div></div>
 
