@@ -864,6 +864,7 @@ body.worker .tbar .tgrid { grid-template-columns: repeat(2,1fr) !important; }
       <button class="btn bp bsm" onclick="om('mBACount')">Update Count</button>
       <button class="btn bp bsm" onclick="om('mEgg')">Log Eggs</button>
       <button class="btn bsm" style="background:#FFE0CC;color:#BF360C;font-family:var(--fb);font-weight:700;border:none;cursor:pointer" onclick="openPostBreakage('ba')">💔 Report Breakage</button>
+      <button class="btn bsm" style="background:#FFF3E0;color:#BF360C;font-family:var(--fb);font-weight:700;border:none;cursor:pointer" onclick="document.getElementById('ba-break-anchor').scrollIntoView({behavior:'smooth',block:'start'})">📋 Breakage Log</button>
       <button class="btn bsm" style="background:var(--pl);color:var(--p);font-family:var(--fb);font-weight:700;border:none;cursor:pointer" onclick="openEggTransfer()">🔄 Transfer to Table Eggs</button>
       <button class="btn bsm" style="background:var(--cl);color:var(--c);font-family:var(--fb);font-weight:700;border:none;cursor:pointer" onclick="om('mBAMort')">🪦 Mortality</button>
     </div>
@@ -928,10 +929,10 @@ body.worker .tbar .tgrid { grid-template-columns: repeat(2,1fr) !important; }
     <div id="ba-weekly-chart"></div>
   </div>
 
-  <div class="stitle sm">Egg Log</div><div id="lBAEggs" class="rl" style="margin-bottom:12px"></div>
+  <div class="stitle sm" id="ba-break-anchor">💔 Breakage Log</div><div id="lBABreak" class="rl" style="margin-bottom:12px"></div>
+  <hr class="sdiv"><div class="stitle sm">Egg Log</div><div id="lBAEggs" class="rl" style="margin-bottom:12px"></div>
   <hr class="sdiv"><div class="stitle sm">🪦 Mortality Log</div><div id="lBAMort" class="rl" style="margin-bottom:12px"></div>
-  <hr class="sdiv"><div class="stitle sm">🐓 Cock Sales Log</div><div id="lBACockSales" class="rl" style="margin-bottom:12px"></div>
-  <hr class="sdiv"><div class="stitle sm">💔 Breakage Log</div><div id="lBABreak" class="rl"></div>
+  <hr class="sdiv"><div class="stitle sm">🐓 Cock Sales Log</div><div id="lBACockSales" class="rl"></div>
 </div>
 
 <!-- LAYER EGGS -->
@@ -945,6 +946,7 @@ body.worker .tbar .tgrid { grid-template-columns: repeat(2,1fr) !important; }
       <button class="btn bt bsm" onclick="om('mLayerCount')">Update Count</button>
       <button class="btn bt bsm" onclick="om('mLayerEgg')">Log Collection</button>
       <button class="btn bsm" style="background:#FFE0CC;color:#BF360C;font-family:var(--fb);font-weight:700;border:none;cursor:pointer" onclick="openPostBreakage('layer')">💔 Report Breakage</button>
+      <button class="btn bsm" style="background:#FFF3E0;color:#BF360C;font-family:var(--fb);font-weight:700;border:none;cursor:pointer" onclick="document.getElementById('layer-break-anchor').scrollIntoView({behavior:'smooth',block:'start'})">📋 Breakage Log</button>
       <button class="btn bp bsm" onclick="om('mLayerSale')">Log Sale</button>
       <button class="btn bsm" style="background:var(--cl);color:var(--c);font-family:var(--fb);font-weight:700;border:none;cursor:pointer" onclick="om('mLayerMort')">🪦 Mortality</button>
     </div>
@@ -972,10 +974,10 @@ body.worker .tbar .tgrid { grid-template-columns: repeat(2,1fr) !important; }
   </div>
 
   <hr class="sdiv">
-  <div class="stitle sm">Collection Log</div><div id="lLayerEggs" class="rl" style="margin-bottom:12px"></div>
+  <div class="stitle sm" id="layer-break-anchor">💔 Breakage Log</div><div id="lLayerBreak" class="rl" style="margin-bottom:12px"></div>
+  <hr class="sdiv"><div class="stitle sm">Collection Log</div><div id="lLayerEggs" class="rl" style="margin-bottom:12px"></div>
   <div class="stitle sm">Layer Sales</div><div id="lLayerSales" class="rl" style="margin-bottom:12px"></div>
-  <hr class="sdiv"><div class="stitle sm">🪦 Mortality Log</div><div id="lLayerMort" class="rl" style="margin-bottom:12px"></div>
-  <hr class="sdiv"><div class="stitle sm">💔 Breakage Log</div><div id="lLayerBreak" class="rl"></div>
+  <hr class="sdiv"><div class="stitle sm">🪦 Mortality Log</div><div id="lLayerMort" class="rl"></div>
 </div>
 
 <!-- INCUBATOR -->
