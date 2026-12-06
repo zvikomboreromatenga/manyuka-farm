@@ -505,7 +505,20 @@ async function runBackgroundCheck() {
     // Show a notification per new message — preview real content, not just
     // the subject line, which is often blank/generic for quick chats.
     for (const msg of newMsgs) {
-      if (!isDigestSender(msg.sender_id)) {
+      if (msg.sender_id === 'system-feed-critical') {
+        // Feed critically low — an urgent alert that stays until tapped
+        const preview = (msg.body || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+        await self.registration.showNotification('🚨 ' + (msg.subject || 'Feed critically low').replace(/^🚨\s*/, ''), {
+          body:    preview + (preview.length >= 140 ? '…' : ''),
+          icon:    '/icon-192.png',
+          badge:   '/icon-192.png',
+          tag:     'msg-' + msg.id,
+          renotify: false,
+          requireInteraction: true,
+          data:    { link: 'messages' },
+          vibrate: [300, 100, 300, 100, 300],
+        });
+      } else if (!isDigestSender(msg.sender_id)) {
         const preview = (msg.body || msg.subject || '').replace(/\s+/g, ' ').trim().slice(0, 100);
         await self.registration.showNotification('💬 ' + (msg.sender_name || 'Someone') + ' — Manyuka Farm', {
           body:    preview + (preview.length >= 100 ? '…' : ''),
@@ -616,8 +629,8 @@ self.addEventListener('push', e => {
     badge:             '/icon-192.png',
     data:              { link: data.link || '/' },
     vibrate:           [200, 100, 200],
-    requireInteraction: data.type === 'alert',
-    tag:               'manyuka-' + (data.link || 'notif'),
+    requireInteraction: data.type === 'alert' || !!data.urgent,
+    tag:               data.urgent && data.notifId ? 'manyuka-' + data.notifId : 'manyuka-' + (data.link || 'notif'),
     renotify:          true,
     ...(data.actions ? { actions: data.actions } : {}),
   };

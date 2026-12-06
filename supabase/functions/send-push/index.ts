@@ -25,11 +25,23 @@ Deno.serve(async (req) => {
       .select('*')
       .eq('user_id', record.recipient_id);
 
-    const pushPayload = JSON.stringify({
-      title: '💬 New Message — Manyuka Farm',
-      body:  `From ${record.sender_name || 'Someone'}: ${(record.subject || '').slice(0, 80)}`,
-      link:  'messages',
-      type:  'message'
+    // Feed critically low: an urgent alert that stays on screen until it's tapped.
+    // notifId lets the phone's background check know this message was already shown.
+    const isFeedCritical = record.sender_id === 'system-feed-critical';
+    const preview = (record.body || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    const pushPayload = JSON.stringify(isFeedCritical ? {
+      title:   '🚨 ' + (record.subject || 'Feed critically low').replace(/^🚨\s*/, ''),
+      body:    preview + (preview.length >= 140 ? '…' : ''),
+      link:    'messages',
+      type:    'message',
+      urgent:  true,
+      notifId: 'msg-' + record.id
+    } : {
+      title:   '💬 New Message — Manyuka Farm',
+      body:    `From ${record.sender_name || 'Someone'}: ${(record.subject || '').slice(0, 80)}`,
+      link:    'messages',
+      type:    'message',
+      notifId: 'msg-' + record.id
     });
 
     for (const sub of (subs || [])) {
