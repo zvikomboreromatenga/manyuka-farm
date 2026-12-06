@@ -2174,7 +2174,7 @@ const _EMPTY_C={
   goat_kids:[],goat_count:[],ba_count:[],layer_count:[],
   layer_eggs:[],layer_sales:[],cash_ledger:[],
   goat_mortality:[],bird_mortality:[],delete_log:[],
-  vaccinations:[],tick_treatments:[],egg_breakages:[],egg_transfers:[],
+  vaccinations:[],tick_treatments:[],egg_breakages:[],egg_transfers:[],cracked_eggs:[],
   app_users:[],user_sessions:[],messages:[],flocks:[],flock_moves:[],herds:[],herd_births:[],herd_events:[],plantings:[],crop_logs:[],customers:[],farm_alerts:[],flock_eggs:[],feed_groups:[],feed_counts:[],incubator_readings:[],farm_settings:[]
 };
 let C=(()=>{
@@ -2195,7 +2195,7 @@ const TABLES=[
   'goat_kids','goat_count','ba_count','layer_count',
   'layer_eggs','layer_sales','cash_ledger',
   'goat_mortality','bird_mortality','delete_log',
-  'vaccinations','tick_treatments','egg_breakages','egg_transfers',
+  'vaccinations','tick_treatments','egg_breakages','egg_transfers','cracked_eggs',
   'app_users','user_sessions','messages','pending_changes','admin_tasks','flocks','flock_moves','herds','herd_births','herd_events','plantings','crop_logs','customers','flock_eggs','feed_groups','feed_counts','incubator_readings','farm_settings','farm_alerts','inventory_items','inventory_moves'
 ];
 
@@ -3073,6 +3073,7 @@ const TABLE_COLS={
   eggs:['id','date','created_at','count','notes','room_a','room_b','hatchery','table_eggs','brk_hatchery','brk_table','brk_general','created_by'],
   egg_breakages:['id','date','created_at','source','count','notes','created_by'],
   egg_transfers:['id','date','created_at','count','notes','created_by','egg_breed'],
+  cracked_eggs:['id','date','created_at','type','count','source_id','notes','created_by'],
   incubator:['id','date','created_at','egg_count','source','notes','hatch_date','hatched','status','created_by','batch_type','breed','customer_name','customer_contact','crates','fee_per_crate','fee','sale_id','hatched_date','collected_date','customer_id','batch_name','egg_source','eggs_age_avg','candle7_clear','candle7_date','candle18_clear','candle18_date','clear_to','egg_picks'],
   goat_kids:['id','date','created_at','doe_name','kid_count','gender_male','gender_female','notes','created_by'],
   goat_count:['id','date','created_at','count','does','bucks','notes','created_by'],
@@ -3607,10 +3608,12 @@ function buildWeeklySummaryBody(zimToday,user){
   // ── Egg stock right now ──
   try{
     const st=stockBreeds().map(b=>({b,s:fertileStock(b)})).filter(x=>x.s.available>0);
-    if(st.length||tableStockTotal()>0){
+    const cr=crackedStock();
+    if(st.length||tableStockTotal()>0||cr.available>0){
       lines.push('\n🥚 Egg stock now:');
       st.forEach(({b,s})=>lines.push(`  • ${breedTitle(b)} fertile: ${s.available} — ${s.safe} safe to incubate${s.aged?`, ${s.aged} over ${EGG_TABLE_DAYS} days (move to table)`:''}`));
       lines.push(`  • Table eggs: ${Math.max(0,tableStockTotal())}`);
+      if(cr.available>0) lines.push(`  • Cracked eggs for sale: ${cr.available}${cr.old?` — ${cr.old} set aside over ${CRACKED_WARN_DAYS} days ago, sell or throw out`:''}`);
     }
   }catch(e){}
 
@@ -4331,6 +4334,7 @@ function buildFarmContextOld(){
   const allTransferred=(C.egg_transfers||[]).filter(_isBATransfer).reduce((s,r)=>s+(r.count||0),0);
   lines.push(`Available BA fertile egg stock right now: ${allFertileCollected-allFertileSoldQty-allFertileBroken-allTransferred-incubatedFromStock(BA)} eggs.`);
   lines.push(`Available table egg stock right now: ${tableStockTotal()} eggs.`);
+  { const cr=crackedStock(); if(cr.moved) lines.push(`Cracked (broken but sellable) eggs set aside for discount sale: ${cr.available} on hand (${cr.moved} set aside, ${cr.sold} sold, ${cr.thrown} thrown out all time).`); }
 
   return lines.join('\n');
 }
@@ -5115,6 +5119,7 @@ function openPostBreakage(context){
     typeSel.value='fertile';
   }
   document.getElementById('pb-count').value='';
+  document.getElementById('pb-sellable').value='';
   document.getElementById('pb-date').value='';
   document.getElementById('pb-notes').value='';
   document.getElementById('pb-notes-err').style.display='none';
@@ -5136,11 +5141,17 @@ async function savePostBreakage(){
   const dateVal=document.getElementById('pb-date').value||todayS();
   const notes=document.getElementById('pb-notes').value.trim();
   if(!notes){ document.getElementById('pb-notes-err').style.display='block'; toast('Say why these eggs broke'); return; }
+  const sellable=parseInt(document.getElementById('pb-sellable').value)||0;
+  if(sellable<0||sellable>count){ toast(`Sellable can't be more than the ${count} broken`); return; }
   const rec={id:uid(),date:dateVal,created_at:nowISO(),source:type,count,notes};
+  const crRec=sellable?{id:uid(),date:dateVal,created_at:nowISO(),type:'in',count:sellable,source_id:rec.id,notes}:null;
   cm('mPostBreakage');
-  const wasQueued=await withApproval(`Log Egg Breakage — ${count} ${type} — ${notes}`, async()=>{ await upsert('egg_breakages',rec); });
+  const wasQueued=await withApproval(`Log Egg Breakage — ${count} ${type} — ${notes}${sellable?` — ${sellable} still sellable`:''}`, async()=>{
+    await upsert('egg_breakages',rec);
+    if(crRec) await upsert('cracked_eggs',crRec);
+  });
   if(wasQueued) return;
-  toast(`Breakage logged: ${count} ${type==='fertile'?'fertile':'table'} eggs — subtracted from available stock`);
+  toast(`Breakage logged: ${count} ${type==='fertile'?'fertile':'table'} eggs — subtracted from available stock${sellable?` · ${sellable} set aside to sell as cracked`:''}`);
 }
 
 function openEggTransfer(prefillCount,breed){
@@ -5444,7 +5455,7 @@ async function saveSale(){
     document.getElementById('car-fuel-end').value='full';
   } else {
     const a=parseFloat(document.getElementById('sa').value)||0;
-    const isEgg=item==='fertile_eggs'||item==='table_eggs';
+    const isEgg=isEggItem(item);
     const mode=isEgg?(document.getElementById('s-sell-mode')||{value:'egg'}).value:'unit';
     // A price typed as 0 (not left blank) = free sale, e.g. a replacement. Needs a reason + approval.
     const priceEl=document.getElementById(isEgg&&mode==='unit'?'s-unit-price':'s-uprice');
@@ -5473,6 +5484,8 @@ async function saveSale(){
       payment_due_date:paymentDueDate,
       balance_paid_date:null};
     if((item==='chicks'||item==='live_birds'||item==='produce'||item==='fertile_eggs')&&!_attachSaleSource(rec,item)) return;
+    if(item==='cracked_eggs'){ const cs=crackedStock().available;
+      if(eggs>cs&&!await uiConfirm(`Only ${cs} cracked eggs are set aside for sale. Record the sale anyway?`)) return; }
     if(item==='fertile_eggs'){ const pk=await _pickerCheck('s-picks',eggs,'sell'); if(pk===null) return; if(pk.length) rec.egg_picks=pk;
       const sp=document.getElementById('s-picks'); sp.dataset.key=''; sp.dataset.manual=''; }
     if(freeSale){
@@ -5505,7 +5518,7 @@ async function saveSale(){
   setPay('s','cash');
   cm('mSale');
 
-  const isEgg=item==='fertile_eggs'||item==='table_eggs';
+  const isEgg=isEggItem(item);
   const saleLabel=isCar?`Car Hire — $${rec.amount.toFixed(2)}${rec.buyer?' — '+rec.buyer:''}`
     :`${freeSale?'$0 Sale':'Sale'} — ${ITEM_LABELS[item]||item} ×${rec.qty}${rec.buyer?' to '+rec.buyer:''}${freeSale?' — Reason: '+freeReason:''}`;
 
@@ -5726,7 +5739,7 @@ async function saveNote(){
   toast('Note saved!');
 }
 
-const ITEM_LABELS={fertile_eggs:'Fertile Eggs (BA)',table_eggs:'Table Eggs (Layer)',chicks:'Chicks',live_birds:'Live Birds',pigs:'Pigs',cattle:'Cattle',produce:'Vegetables / Produce',hatchery_fee:'Hatchery Fee',ba_cocks:'BA Cocks',goats:'Goats',manure:'Manure',car_hire:'Car Hire',other:'Other',eggs:'BA Eggs'};
+const ITEM_LABELS={fertile_eggs:'Fertile Eggs (BA)',table_eggs:'Table Eggs (Layer)',cracked_eggs:'Cracked Eggs (discount)',chicks:'Chicks',live_birds:'Live Birds',pigs:'Pigs',cattle:'Cattle',produce:'Vegetables / Produce',hatchery_fee:'Hatchery Fee',ba_cocks:'BA Cocks',goats:'Goats',manure:'Manure',car_hire:'Car Hire',other:'Other',eggs:'BA Eggs'};
 
 // ── Weather — Buhera, Zimbabwe (Open-Meteo, no API key) ──────
 // Buhera coords: -19.3167, 31.9833
@@ -7579,10 +7592,11 @@ function _breakageTotals(){
 function renderBreakageLog(containerId,key){
   const el=document.getElementById(containerId);
   if(!el) return;
-  const T=_breakageTotals();
+  const T=_breakageTotals(), CS=crackedStock(), movedBy=_crackedInByRef();
   const tile=(n,l)=>`<div style="background:#FFF3E0;border-radius:6px;padding:6px 4px;text-align:center"><div style="font-size:15px;font-weight:700;color:#BF360C">${n}</div><div style="font-size:9px;color:var(--mt);font-weight:700;text-transform:uppercase">${l}</div></div>`;
   const head=`<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:5px">${tile(T.today,'Today')}${tile(T.week,'Last 7 days')}${tile(T.month,'This month')}${tile(T.all,'All time')}</div>
-    <div style="font-size:11px;color:var(--mt);margin-bottom:8px">All time: ${T.collection} at collection · ${T.report} reported later &nbsp;|&nbsp; 🥚 ${T.fertile} fertile · 🍳 ${T.table} table${T.general?` · 📦 ${T.general} general`:''}</div>`;
+    <div style="font-size:11px;color:var(--mt);margin-bottom:8px">All time: ${T.collection} at collection · ${T.report} reported later &nbsp;|&nbsp; 🥚 ${T.fertile} fertile · 🍳 ${T.table} table${T.general?` · 📦 ${T.general} general`:''}${CS.moved?` &nbsp;|&nbsp; 🟡 ${CS.moved} moved to sellable · ${CS.sold} sold`:''}</div>
+    ${_crackedPanel(CS)}`;
   const rows=[...T.rows].sort((a,b)=>String(b.date).localeCompare(String(a.date))||new Date(b.created_at)-new Date(a.created_at));
   if(!rows.length){ el.innerHTML=head+'<div class="empty"><div class="ei">✅</div><p>No breakages recorded</p></div>'; return; }
   const kindTxt={fertile:'fertile',table:'table',general:''};
@@ -7590,8 +7604,89 @@ function renderBreakageLog(containerId,key){
     const tag=r.where==='collection'?`<span class="tag" style="background:var(--al);color:var(--a);margin-left:4px">At collection${r.flock?' · '+pEsc(r.flock):''}</span>`:`<span class="tag" style="background:#FFE0CC;color:#BF360C;margin-left:4px">Reported</span>`;
     const why=r.notes?pEsc(r.notes):(r.where==='collection'?'<i>no note on the egg log</i>':'<i>no reason given</i>');
     const del=r.where==='report'?`<button class="btn bd2 bsm" onclick="delBtn(this)" data-table="egg_breakages" data-id="${r.id}" data-label="Egg breakage">×</button>`:'';
-    return `<div class="ri" style="background:#FFF8F3;border-color:#FFCCBC;margin-bottom:0"><div style="flex:1"><div class="rtt">💔 ${r.count} ${kindTxt[r.kind]}${kindTxt[r.kind]?' ':''}egg${r.count==1?'':'s'} broken${tag}</div><div class="rm">${fd(r.date)} · ${why}${r.created_by?' · by '+pEsc(whoName(r.created_by)):''}</div></div>${del}</div>`;
+    const mv=movedBy.get(String(r.id))||0, left=r.count-mv;
+    const mvTag=mv?`<span class="tag" style="background:#FFF8E1;color:#8D6E00;margin-left:4px">🟡 ${mv} moved to sellable</span>`:'';
+    const mvBtn=left>0?`<button class="btn bsm" style="background:#FFF8E1;color:#8D6E00;border:1px solid #FFE082;font-weight:700;margin-right:3px" onclick="moveToSellable('${pEsc(String(r.id))}')">→ Sellable</button>`:'';
+    return `<div class="ri" style="background:#FFF8F3;border-color:#FFCCBC;margin-bottom:0"><div style="flex:1"><div class="rtt">💔 ${r.count} ${kindTxt[r.kind]}${kindTxt[r.kind]?' ':''}egg${r.count==1?'':'s'} broken${tag}${mvTag}</div><div class="rm">${fd(r.date)} · ${why}${r.created_by?' · by '+pEsc(whoName(r.created_by)):''}</div></div>${mvBtn}${del}</div>`;
   }).join('');
+}
+
+// ── Cracked eggs for sale ──
+// Some broken eggs are only cracked and can still be sold at a discount. They are moved out of
+// a Breakage Log row into their own stock. cracked_eggs rows: type 'in' = set aside from a
+// breakage (source_id = the Breakage Log row id), 'out' = thrown away. Sales with item
+// 'cracked_eggs' take them out. Fertile/table stock and the breakage counts don't change:
+// the eggs already left stock (or never entered it) when they broke.
+const CRACKED_WARN_DAYS=3;
+function _crackedInByRef(){
+  const m=new Map();
+  (C.cracked_eggs||[]).forEach(r=>{ if(r.type==='in'&&r.source_id!=null){ const k=String(r.source_id); m.set(k,(m.get(k)||0)+(pNum(r.count)||0)); } });
+  return m;
+}
+function crackedStock(){
+  const rows=C.cracked_eggs||[], ins=rows.filter(r=>r.type==='in');
+  const moved=pSum(ins,'count'), thrown=pSum(rows.filter(r=>r.type==='out'),'count');
+  const sold=pSum((C.sales||[]).filter(s=>s.item==='cracked_eggs'),'qty');
+  // What's left on hand, oldest first: sales and throw-outs use up the oldest eggs set aside
+  let used=sold+thrown; const left=[];
+  [...ins].sort((a,b)=>gd(a).localeCompare(gd(b))).forEach(r=>{ const n=pNum(r.count)||0, take=Math.min(n,used); used-=take; if(n>take) left.push({date:gd(r),count:n-take}); });
+  const t=todayS(), old=left.filter(c=>pDays(c.date,t)>CRACKED_WARN_DAYS).reduce((s,c)=>s+c.count,0);
+  return {moved,sold,thrown,available:Math.max(0,moved-sold-thrown),oldest:left[0]||null,old};
+}
+function _crackedPanel(cs){
+  if(!cs.moved) return '';
+  const age=cs.oldest?pDays(cs.oldest.date,todayS()):null;
+  return `<div style="background:#FFF8E1;border:1px solid #FFE082;border-radius:8px;padding:8px 10px;margin-bottom:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+    <div style="flex:1;min-width:150px"><div style="font-size:13px;font-weight:700;color:#8D6E00">🟡 Cracked eggs for sale: ${cs.available}</div>
+      <div style="font-size:10px;color:var(--mt)">${cs.moved} set aside · ${cs.sold} sold · ${cs.thrown} thrown out${cs.available&&age!=null?` · oldest ${age} day${age===1?'':'s'}`:''}</div>
+      ${cs.old?`<div style="font-size:10px;color:var(--c);font-weight:700;margin-top:2px">⚠️ ${cs.old} set aside over ${CRACKED_WARN_DAYS} days ago — sell or throw out soon</div>`:''}</div>
+    ${cs.available?`<button class="btn bsm" style="background:#FFB300;color:#fff;border:none;font-weight:700" onclick="openCrackedSale()">💰 Sell</button>
+    <button class="btn bs bsm" onclick="throwOutCracked()">🗑 Throw out</button>`:''}
+    ${_crackedHistory()}</div>`;
+}
+// Recent set-asides and throw-outs, each with Undo (sales are undone from the Sales list)
+function _crackedHistory(){
+  const rows=[...(C.cracked_eggs||[])].sort((a,b)=>gd(b).localeCompare(gd(a))||pTime(b)-pTime(a));
+  if(!rows.length) return '';
+  return `<details style="width:100%;font-size:11px"><summary style="cursor:pointer;color:#8D6E00">History (${rows.length})</summary>
+    ${rows.slice(0,15).map(r=>`<div style="display:flex;align-items:center;gap:6px;padding:4px 0;border-top:1px solid #FFE082">
+      <div style="flex:1">${r.type==='out'?'🗑 Threw out':'🟡 Set aside'} <b>${pNum(r.count)||0}</b> · ${fd(gd(r))}${r.notes?' · '+pEsc(r.notes):''}${r.created_by?' · by '+pEsc(whoName(r.created_by)):''}</div>
+      <button class="btn bd2 bsm" onclick="delBtn(this)" data-table="cracked_eggs" data-id="${pEsc(String(r.id))}" data-label="${r.type==='out'?'Throw-out of':'Set-aside of'} ${pNum(r.count)||0} cracked eggs">Undo</button></div>`).join('')}</details>`;
+}
+async function moveToSellable(rowId){
+  const r=_breakageRows().find(x=>String(x.id)===String(rowId));
+  if(!r){ toast('That breakage record was not found'); return; }
+  const left=r.count-(_crackedInByRef().get(String(r.id))||0);
+  if(left<1){ toast('All eggs from this breakage are already set aside'); return; }
+  const f=await uiForm(`🟡 Move to sellable\n${r.count} egg${r.count===1?'':'s'} broken on ${fd(r.date)}${left<r.count?` — ${r.count-left} already set aside`:''}. How many are only cracked and can still be sold at a discount?`,
+    [{k:'n',label:`Eggs to sell (up to ${left})`,type:'number',value:String(left)},{k:'note',label:'Note (optional)',value:''}],{ok:'Move to sellable'});
+  if(!f) return;
+  const n=parseInt(f.n)||0;
+  if(n<1){ toast('Enter how many eggs can be sold'); return; }
+  if(n>left){ toast(`Only ${left} egg${left===1?'':'s'} left on this breakage`); return; }
+  const rec={id:uid(),date:todayS(),created_at:nowISO(),type:'in',count:n,source_id:String(r.id),notes:(f.note||'').trim()||null};
+  const wasQueued=await withApproval(`Cracked eggs — ${n} set aside to sell (breakage of ${fd(r.date)})`, async()=>{ await upsert('cracked_eggs',rec); });
+  if(wasQueued) return;
+  toast(`🟡 ${n} cracked egg${n===1?'':'s'} set aside for sale`);
+}
+async function throwOutCracked(){
+  const cs=crackedStock();
+  if(!cs.available){ toast('No cracked eggs set aside'); return; }
+  const f=await uiForm(`🗑 Throw out cracked eggs\n${cs.available} cracked egg${cs.available===1?'':'s'} set aside for sale.`,
+    [{k:'n',label:`How many to throw out? (up to ${cs.available})`,type:'number',value:String(cs.old||cs.available)},{k:'why',label:'Why? (required)',value:''}],{ok:'Throw out',danger:true});
+  if(!f) return;
+  const n=parseInt(f.n)||0, why=(f.why||'').trim();
+  if(n<1||n>cs.available){ toast(`Enter a number from 1 to ${cs.available}`); return; }
+  if(!why){ toast('Say why they are being thrown out'); return; }
+  const rec={id:uid(),date:todayS(),created_at:nowISO(),type:'out',count:n,notes:why};
+  const wasQueued=await withApproval(`Cracked eggs — throw out ${n} — ${why}`, async()=>{ await upsert('cracked_eggs',rec); });
+  if(wasQueued) return;
+  toast(`${n} cracked egg${n===1?'':'s'} thrown out`);
+}
+function openCrackedSale(){
+  const sd=document.getElementById('s-date'); if(sd&&!sd.value) sd.value=todayS();
+  document.getElementById('si').value='cracked_eggs';
+  om('mSale'); onSaleItemChange();
 }
 
 function rLayer(){
@@ -8267,7 +8362,6 @@ function rSales(){
       :'<div class="empty"><div class="ei">💰</div><p>No sales yet</p></div>';
     return;
   }
-  const isEggItem=i=>i==='fertile_eggs'||i==='table_eggs';
   el.innerHTML=_cap('sales-'+_salesFilter,list,'lSales',true).map(r=>{
     const total=r.amount||0;
     const paid=r.amount_paid!=null?r.amount_paid:total;
@@ -8627,6 +8721,7 @@ function _farmStats(from,to){
     broken:sum(f(C.egg_breakages).filter(_notFix),'count')+f(C.eggs).reduce((s,r)=>s+(pNum(r.brk_hatchery)||0)+(pNum(r.brk_table)||0)+(pNum(r.brk_general)||0),0)+sum(f(C.flock_eggs),'broken'),
     fertileSold:sum(sales.filter(r=>r.item==='fertile_eggs'),'qty'),
     tableSold:sum(sales.filter(r=>r.item==='table_eggs'||r.item==='eggs'),'qty')+sum(lsales,'qty'),
+    crackedSold:sum(sales.filter(r=>r.item==='cracked_eggs'),'qty'),
     birdDeaths:f(C.bird_mortality).filter(r=>!_isSaleDeath(r)).reduce((s,r)=>s+(pNum(r.count)||0),0),
     goatDeaths:f(C.goat_mortality).filter(r=>r.cause!=='sold').reduce((s,r)=>s+(pNum(r.count)||0),0),
     herdDeaths:sum(f(C.herd_events).filter(r=>r.type==='death'),'count'),
@@ -8689,7 +8784,7 @@ function openMonthlyReport(){
 <table><tr><th></th><th class="num">${esc(_monthTitle(ym).split(' ')[0])}</th><th class="num">${esc(_monthTitle(_prevMonth(ym)).split(' ')[0])}</th><th class="num">Change</th></tr>
 ${row('Sales invoiced',A.invoiced,B.invoiced,1)}${row('Money collected',A.collected,B.collected,1)}${row('Running costs',A.opex,B.opex,1,false)}${row('Cash profit',A.net,B.net,1)}
 ${row('BA eggs collected',A.baEggs,B.baEggs)}${A.flockEggs||B.flockEggs?row('Other flocks\' eggs',A.flockEggs,B.flockEggs):''}${row('Layer eggs collected',A.layerEggs,B.layerEggs)}
-${row('Fertile eggs sold',A.fertileSold,B.fertileSold)}${row('Table eggs sold',A.tableSold,B.tableSold)}${row('Eggs broken',A.broken,B.broken,0,false)}
+${row('Fertile eggs sold',A.fertileSold,B.fertileSold)}${row('Table eggs sold',A.tableSold,B.tableSold)}${A.crackedSold||B.crackedSold?row('Cracked eggs sold (discount)',A.crackedSold,B.crackedSold):''}${row('Eggs broken',A.broken,B.broken,0,false)}
 ${row('Bird deaths',A.birdDeaths,B.birdDeaths,0,false)}${row('Goat deaths',A.goatDeaths,B.goatDeaths,0,false)}${A.herdDeaths||B.herdDeaths?row('Pig / cattle deaths',A.herdDeaths,B.herdDeaths,0,false):''}
 ${row('Eggs set in incubator',A.eggsSet,B.eggsSet)}${row('Chicks hatched',A.hatched,B.hatched)}${row('Goat kids born',A.kidsBorn,B.kidsBorn)}${A.herdBorn||B.herdBorn?row('Piglets / calves born',A.herdBorn,B.herdBorn):''}
 </table>
@@ -8737,9 +8832,9 @@ async function exportExcel(){
     // month-by-month summary
     const months=[...new Set([...(C.sales||[]),...(C.layer_sales||[]),...(C.expenses||[]),...(C.eggs||[]),...(C.layer_eggs||[]),...(C.flock_eggs||[]),...(C.bird_mortality||[])]
       .filter(inR).map(r=>gd(r).slice(0,7)))].sort();
-    sheets.push(['Monthly summary',[['Month','Sales invoiced','Money collected','Running costs','Cash profit','Capital invested','BA eggs','Other flocks eggs','Layer eggs','Fertile eggs sold','Table eggs sold','Eggs broken','Bird deaths','Goat deaths','Pig/cattle deaths','Eggs set','Chicks hatched','Goat kids born']]
+    sheets.push(['Monthly summary',[['Month','Sales invoiced','Money collected','Running costs','Cash profit','Capital invested','BA eggs','Other flocks eggs','Layer eggs','Fertile eggs sold','Table eggs sold','Cracked eggs sold','Eggs broken','Bird deaths','Goat deaths','Pig/cattle deaths','Eggs set','Chicks hatched','Goat kids born']]
       .concat(months.map(m=>{ const [a,b]=_monthRange(m), x=_farmStats(a,b); const r2=v=>Math.round(v*100)/100;
-        return [_monthTitle(m),r2(x.invoiced),r2(x.collected),r2(x.opex),r2(x.net),r2(x.capex),x.baEggs,x.flockEggs,x.layerEggs,x.fertileSold,x.tableSold,x.broken,x.birdDeaths,x.goatDeaths,x.herdDeaths,x.eggsSet,x.hatched,x.kidsBorn]; }))]);
+        return [_monthTitle(m),r2(x.invoiced),r2(x.collected),r2(x.opex),r2(x.net),r2(x.capex),x.baEggs,x.flockEggs,x.layerEggs,x.fertileSold,x.tableSold,x.crackedSold,x.broken,x.birdDeaths,x.goatDeaths,x.herdDeaths,x.eggsSet,x.hatched,x.kidsBorn]; }))]);
     sheets.push(['Sales',[['Date','Item','Breed','Qty','Buyer','Amount','Paid','Balance','Fully paid','Payment','Due date','Notes','Recorded by']]
       .concat(f(C.sales).map(r=>{ const pd=r.amount_paid!=null?r.amount_paid:r.amount; return [gd(r),ITEM_LABELS[r.item]||r.item||'',r.egg_breed||'',num(r.qty),r.buyer||'',num(r.amount),num(pd),Math.max(0,Math.round(((r.amount||0)-(pd||0))*100)/100),r.fully_paid||(pd>=(r.amount||0))?'Yes':'No',r.payment_method||'',r.payment_due_date||'',r.notes||'',who(r.created_by)]; }))]);
     sheets.push(['Payments received',[['Date received','Item','Buyer','Sale date','Amount','Paid by','When']]
@@ -8935,7 +9030,7 @@ function rDiag(){
   const TABLE_EMOJI={sales:'💰',eggs:'🥚',layer_eggs:'🥚',expenses:'💸',layer_sales:'💰',
     goat_mortality:'🐐',bird_mortality:'🐦',goat_kids:'🐣',incubator:'🐣',
     orders:'📋',notes:'📝',cash_ledger:'💵',user_sessions:'👤',app_users:'👤',
-    vaccinations:'💉',tick_treatments:'🩺',egg_breakages:'💔',messages:'💬',chatbot_usage:'🤖'};
+    vaccinations:'💉',tick_treatments:'🩺',egg_breakages:'💔',cracked_eggs:'🟡',messages:'💬',chatbot_usage:'🤖'};
   el.innerHTML=`
     <div style="background:var(--al);border-radius:8px;padding:8px 12px;margin-bottom:8px;font-size:12px;color:var(--a)">
       <strong>${Q.length} item${Q.length!==1?'s':''} waiting to sync.</strong>
@@ -9015,7 +9110,7 @@ async function runDiag(){
   // Test 2: Read each problem table
   // app_users is checked via the safe view — direct table SELECT is
   // intentionally revoked now that passcodes are hashed server-side.
-  const readTables=['orders','sales','notes','expenses','eggs','incubator','goat_kids','layer_eggs','layer_sales','cash_ledger','egg_breakages','vaccinations','tick_treatments','goat_mortality','bird_mortality','messages','user_sessions','app_users_public','flocks','flock_moves','herds','herd_births','herd_events','plantings','crop_logs','customers','flock_eggs','feed_groups','feed_counts','incubator_readings','farm_settings','farm_alerts','inventory_items','inventory_moves'];
+  const readTables=['orders','sales','notes','expenses','eggs','incubator','goat_kids','layer_eggs','layer_sales','cash_ledger','egg_breakages','cracked_eggs','vaccinations','tick_treatments','goat_mortality','bird_mortality','messages','user_sessions','app_users_public','flocks','flock_moves','herds','herd_births','herd_events','plantings','crop_logs','customers','flock_eggs','feed_groups','feed_counts','incubator_readings','farm_settings','farm_alerts','inventory_items','inventory_moves'];
   for(const t of readTables){
     try{
       const r=await fetch(`${SB}/rest/v1/${t}?limit=1`,{headers:WH});
@@ -9196,7 +9291,7 @@ function setSaleEggMode(prefix, mode){
 function calcSaleAmt(prefix){
   if(prefix==='s') setTimeout(_salePicksForm,0);   // keep the collection-day picker in step with the quantity
   const _si=prefix==='s'&&document.getElementById('si');
-  const _nonEgg=_si&&_si.value!=='fertile_eggs'&&_si.value!=='table_eggs';
+  const _nonEgg=_si&&!isEggItem(_si.value);
   const mode = _nonEgg?'plain':(document.getElementById(prefix+'-sell-mode')&&document.getElementById(prefix+'-sell-mode').value);
   const qtyInput = parseInt(document.getElementById(prefix==='ls'?'lsq':'sq').value)||0;
   const uprice = parseFloat(document.getElementById(prefix+'-uprice').value)||0;
@@ -9320,8 +9415,12 @@ async function migrateSaleDeductions(){
 
 function onSaleItemChange(){
   const item = document.getElementById('si').value;
-  const isEgg = item==='fertile_eggs'||item==='table_eggs';
+  const isEgg = isEggItem(item);
   const isCar = item==='car_hire';
+  { const ci=document.getElementById('s-cracked-info');
+    if(ci){ if(item==='cracked_eggs'){ const cs=crackedStock(); ci.style.display='block';
+      ci.innerHTML=`🟡 ${cs.available} cracked egg${cs.available===1?'':'s'} set aside for sale${cs.old?` · ⚠️ ${cs.old} set aside over ${CRACKED_WARN_DAYS} days ago — sell these first`:''}. Use a discount price.`; }
+      else ci.style.display='none'; } }
   const isGoat = item==='goats';
   const isManure = item==='manure';
   document.getElementById('sale-egg-opts').style.display = isEgg?'block':'none';
@@ -12532,7 +12631,7 @@ setInterval(async()=>{
 // ════════════════════════════════════════════════════════════════════
 var _custId=null,_custTypeFilter='all';
 // Egg contracts are entered and shown in crates; stored per egg so they match egg sales
-const isEggItem=i=>i==='fertile_eggs'||i==='table_eggs';
+const isEggItem=i=>i==='fertile_eggs'||i==='table_eggs'||i==='cracked_eggs';
 function onContractItem(){
   const egg=isEggItem(document.getElementById('ce-citem').value);
   document.getElementById('ce-cprice-lbl').textContent=egg?'Agreed Price ($/crate)':'Agreed Price ($/unit)';
@@ -14979,6 +15078,7 @@ function profitByEnterprise(p){
       it=/goat/.test(lo)?'goats':/fertile/.test(lo)?'fertile_eggs':/egg/.test(lo)?'table_eggs':/cock/.test(lo)?'ba_cocks':/pig|pork/.test(lo)?'pigs_text':it; }
     if(it==='fertile_eggs') addInc('breed:'+canonBreed(s.egg_breed||'Black Australorp'),v,'Fertile eggs');
     else if(it==='table_eggs'||it==='eggs'){ if(tTot) tShare.forEach((n,k)=>addInc(k,v*n/tTot,'Table eggs')); else addInc('breed:Black Australorp',v,'Table eggs'); }
+    else if(it==='cracked_eggs'){ if(tTot) tShare.forEach((n,k)=>addInc(k,v*n/tTot,'Cracked eggs')); else addInc('breed:Black Australorp',v,'Cracked eggs'); }
     else if(it==='chicks'){ let b=s.batch_id&&(C.incubator||[]).find(x=>x.id===s.batch_id); let br=b?breedOf(b):null;
       if(!br&&s.order_id){ const o=(C.orders||[]).find(x=>x.id===s.order_id); br=o&&o.breed; } addInc('breed:'+canonBreed(br||'Black Australorp'),v,'Chicks'); }
     else if(it==='hatchery_fee') addInc('hatchery',v,'Hatchery fees');
@@ -15481,7 +15581,7 @@ function _fieldVal(k,v){
 function _tblLabel(t){ return ({sales:'Sale',expenses:'Expense',eggs:'BA egg log',layer_eggs:'Layer egg log',flock_eggs:'Flock egg log',orders:'Order',
   incubator:'Incubator batch',bird_mortality:'Bird death record',goat_mortality:'Goat death record',flocks:'Flock',flock_moves:'Move to flock',
   herds:'Herd',herd_births:'Birth record',herd_events:'Herd record',plantings:'Planting',crop_logs:'Crop record',customers:'Customer',
-  vaccinations:'Vaccination',cash_ledger:'Cash entry',ba_count:'BA count',layer_count:'Layer count',goat_count:'Goat count',egg_transfers:'Egg transfer',egg_breakages:'Egg breakage'})[t]||t.replace(/_/g,' '); }
+  vaccinations:'Vaccination',cash_ledger:'Cash entry',ba_count:'BA count',layer_count:'Layer count',goat_count:'Goat count',egg_transfers:'Egg transfer',egg_breakages:'Egg breakage',cracked_eggs:'Cracked eggs'})[t]||t.replace(/_/g,' '); }
 // What deleting this record will change, in plain words
 function _deleteEffect(t,r){
   if(t==='sales') return `${fm(r.amount||0)} of income${r.amount_paid!=null&&r.amount_paid<r.amount?` (${fm(r.amount_paid)} received)`:''} will be removed from sales, cash and reports${r.batch_id?'; the chicks go back to their batch':''}${r.qty&&/egg/.test(r.item||'')?`; ${r.qty} eggs go back into stock`:''}.`;
@@ -15490,6 +15590,8 @@ function _deleteEffect(t,r){
   if(t==='bird_mortality'||t==='goat_mortality') return `${r.count||1} death(s) will be removed — the animal count goes back up.`;
   if(t==='flock_moves') return `${r.count} birds go back to the chick batch and come off the flock.`;
   if(t==='egg_transfers') return `${r.count} eggs go back into fertile stock and come off table stock.`;
+  if(t==='egg_breakages'){ const m=_crackedInByRef().get(String(r.id)); if(m) return `${r.count} eggs go back into stock. ${m} of them were set aside as cracked eggs for sale — undo that in the Breakage Log too if they don't exist.`; }
+  if(t==='cracked_eggs') return r.type==='out'?`${r.count} thrown-out cracked eggs go back into cracked stock.`:`${r.count} eggs come off cracked stock and count only as broken again.`;
   if(t==='incubator') return `The whole batch (${r.egg_count} eggs${r.hatched?`, ${r.hatched} chicks`:''}) and anything linked to it will lose its record.`;
   return '';
 }
@@ -16043,6 +16145,7 @@ function _warnSchema(table,col){
     </select>
   </div>
   <div class="fg"><label>Number of Eggs Broken</label><input type="number" id="pb-count" placeholder="e.g. 6" min="1"></div>
+  <div class="fg"><label>🟡 How many can still be sold? <span style="font-size:10px;opacity:0.7">(cracked but OK — sold at a discount; leave blank if none)</span></label><input type="number" id="pb-sellable" placeholder="0" min="0"></div>
   <div class="fg"><label>Date <span style="font-size:11px;opacity:0.7">(defaults to today)</span></label><input type="date" id="pb-date"></div>
   <div class="fg"><label>Why did they break? <span style="color:var(--c)">(required)</span></label>
     <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:5px">
@@ -16147,6 +16250,7 @@ function _warnSchema(table,col){
     <select id="si" onchange="onSaleItemChange()">
       <option value="fertile_eggs">Fertile Eggs (BA)</option>
       <option value="table_eggs">Table Eggs (Layer)</option>
+      <option value="cracked_eggs">Cracked Eggs (discount)</option>
       <option value="chicks">Chicks</option>
       <option value="ba_cocks">BA Cocks</option>
       <option value="live_birds">Live Birds (other flocks)</option>
@@ -16168,6 +16272,7 @@ function _warnSchema(table,col){
       </div>
     </div>
     <input type="hidden" id="s-sell-mode" value="egg">
+    <div id="s-cracked-info" style="display:none;font-size:11px;color:#8D6E00;background:#FFF8E1;border-radius:6px;padding:5px 8px;margin:-4px 0 8px"></div>
     <div id="s-unit-opts" style="display:none" class="fr">
       <div class="fg"><label>Eggs per Unit</label><input type="number" id="s-eggs-per-unit" min="1" value="7" placeholder="e.g. 7" oninput="calcSaleAmt('s')"></div>
       <div class="fg"><label>Price per Unit ($)</label><input type="number" id="s-unit-price" step="0.01" placeholder="e.g. 1.00" oninput="calcSaleAmt('s')"></div>

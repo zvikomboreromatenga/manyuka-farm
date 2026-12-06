@@ -269,3 +269,42 @@ test('monthly figures: invoiced, collected, owed, running costs and cash profit'
   assert.equal(s.fertileSold, 30);
   assert.equal(s.tableSold, 30);
 });
+
+// ─────────────────────────── Cracked eggs for sale ───────────────────────────
+test('cracked eggs: set aside − sold − thrown out; oldest used first', () => {
+  const brk = id();
+  setData({
+    eggs: baEggs({ 6: 30 }),
+    egg_breakages: [{ id: brk, date: ago(5), created_at: at(ago(5)), source: 'fertile', count: 12, notes: 'Dropped' }],
+    cracked_eggs: [
+      { id: id(), date: ago(5), created_at: at(ago(5)), type: 'in', count: 10, source_id: brk },
+      { id: id(), date: ago(1), created_at: at(ago(1)), type: 'in', count: 6, source_id: 'x:fertile' },
+      { id: id(), date: ago(1), created_at: at(ago(1)), type: 'out', count: 2, notes: 'Smelled' }],
+    sales: [{ id: id(), date: ago(1), item: 'cracked_eggs', qty: 5, amount: 1 }],
+  });
+  const s = call('crackedStock()');
+  assert.equal(s.moved, 16);
+  assert.equal(s.sold, 5);
+  assert.equal(s.thrown, 2);
+  assert.equal(s.available, 9);
+  assert.equal(s.old, 3);                       // 10 old ones − 7 used = 3 still older than 3 days
+  assert.equal(s.oldest.date, ago(5));
+  // fertile stock and breakage counts don't change when eggs are set aside or sold cracked
+  assert.equal(app.run(`fertileStock('${BA}').available`), 30 - 12);
+  assert.equal(app.run('_breakageTotals().all'), 12);
+  assert.equal(app.run(`_crackedInByRef().get('${brk}')`), 10);
+});
+
+test('cracked eggs: counted in monthly figures and the weekly summary', () => {
+  setData({
+    cracked_eggs: [{ id: id(), date: ago(2), created_at: at(ago(2)), type: 'in', count: 8, source_id: 'b1' }],
+    sales: [{ id: id(), date: '2026-11-20', item: 'cracked_eggs', qty: 6, amount: 1.5, amount_paid: 1.5 }],
+  });
+  const s = call(`(()=>{ const x=_farmStats('2026-11-01','2026-11-30'); return {cracked:x.crackedSold, table:x.tableSold, invoiced:x.invoiced}; })()`);
+  assert.equal(s.cracked, 6);
+  assert.equal(s.table, 0);
+  assert.equal(s.invoiced, 1.5);
+  const body = app.run(`buildWeeklySummaryBody('${TODAY}', {role:'worker'})`);
+  assert.match(body, /Cracked eggs for sale: 2/);
+  assert.match(body, /Sold 6 Cracked Eggs \(discount\)/);
+});
