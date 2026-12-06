@@ -14167,8 +14167,11 @@ function _renderEggTracker(){
   const tWk=tAll.filter(inWk);
   const tab={wkCol:srcs.reduce((a,x)=>a+_sumRows(x.rows,ws,we,'table'),0),wkSold:pSum(tWk,'qty'),wkRev:tWk.reduce((a,r)=>a+trev(r),0),
     allCol:_tableColSinceReset(),colSince:_tableResetDate(),allSold:pSum(_tableReset()?tAll.filter(_afterTableReset):tAll,'qty'),
-    avail:tableStockTotal(),allRev:tAll.reduce((a,r)=>a+trev(r),0)};
-  const wkRev=fer.reduce((a,x)=>a+x.wkRev,0)+tab.wkRev, allRev=fer.reduce((a,x)=>a+x.allRev,0)+tab.allRev;
+    avail:tableStockTotal(),allRev:tAll.reduce((a,r)=>a+trev(r),0),
+    broken:pSum((C.egg_breakages||[]).filter(r=>r.source==='table'&&_notFix(r)&&(!_tableReset()||_afterTableReset(r))),'count')};
+  // breakages (all time) and cracked eggs sold at a discount
+  const BT=_breakageTotals(), CS=crackedStock(), crRev=(C.sales||[]).filter(r=>r.item==='cracked_eggs').reduce((a,r)=>a+trev(r),0);
+  const wkRev=fer.reduce((a,x)=>a+x.wkRev,0)+tab.wkRev, allRev=fer.reduce((a,x)=>a+x.allRev,0)+tab.allRev+crRev;
   const box=(title,col,sold,rev,bg,fg,bd)=>`<div style="background:${bg};border-radius:8px;padding:10px 12px;color:${fg};border:1px solid ${bd}">
     <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.3px;opacity:.85;margin-bottom:4px">${title}</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">
@@ -14188,6 +14191,7 @@ function _renderEggTracker(){
     <div style="font-size:9px;opacity:.75;font-weight:700;text-transform:uppercase;margin-bottom:2px">${title}</div>
     ${line(x.colSince?'Collected since '+fd(x.colSince).replace(/, \d{4}$/,''):'Collected',x.allCol,fCr(x.allCol))}${line(x.colSince?'Sold since then':'Sold',x.allSold,fCr(x.allSold))}
     ${isFer&&x.inc?line('Into incubator',x.inc,fCr(x.inc)):''}
+    ${(isFer?x.st.broken:x.broken)?line(x.colSince&&!isFer?'Broken since then':'Broken',isFer?x.st.broken:x.broken,'','#FF8A80'):''}
     ${line('Available',x.avail,fCr(Math.max(0,x.avail)),'#A8E6CF')}
     ${isFer?`<div style="border-top:1px solid rgba(255,255,255,.15);margin-top:4px">${line('Avg. age',x.age!=null?x.age+'d':'—','',x.age!=null?(x.age<=EGG_OLD_DAYS?'#A8E6CF':x.age<=EGG_TABLE_DAYS?'#FFD180':'#FF8A80'):'')}
       ${x.st.cohorts.length?line(`Safe to incubate (≤${EGG_TABLE_DAYS}d)`,x.st.safe,'','#A8E6CF')+line(`Too old (${EGG_TABLE_DAYS+1}d+)`,x.st.aged,'',x.st.aged?'#FF8A80':''):''}
@@ -14199,8 +14203,17 @@ function _renderEggTracker(){
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
       ${fer.map(x=>col('🥚 Fertile — '+pEsc(breedTitle(x.b)),x,true)).join('')}${col('🍳 Table Eggs',tab,false)}
     </div>
+    ${BT.all||CS.moved?`<div style="background:rgba(255,138,128,.12);border:1px solid rgba(255,138,128,.35);border-radius:7px;padding:8px 10px;margin-bottom:8px">
+      <div style="font-size:9px;opacity:.75;font-weight:700;text-transform:uppercase;margin-bottom:2px">💔 Breakages — all time</div>
+      ${line('Total broken',BT.all,'','#FF8A80')}
+      <div style="font-size:9px;opacity:.65;margin-top:2px">${BT.collection} at collection · ${BT.report} reported later &nbsp;|&nbsp; 🥚 ${BT.fertile} fertile · 🍳 ${BT.table} table${BT.general?` · 📦 ${BT.general} general`:''}</div>
+      <div style="font-size:9px;opacity:.65">This month ${BT.month} · last 7 days ${BT.week} · today ${BT.today}</div>
+      ${CS.moved?`<div style="border-top:1px solid rgba(255,255,255,.15);margin-top:5px;padding-top:2px">
+        ${line('🟡 Cracked — set aside to sell',CS.moved,'','#FFD180')}${line('Cracked — sold',CS.sold)}${CS.thrown?line('Cracked — thrown out',CS.thrown):''}${line('Cracked — on hand',CS.available,'',CS.old?'#FF8A80':'#A8E6CF')}
+        <div class="mf-money">${line('Cracked — revenue',fm(crRev),'','#A8E6CF')}</div></div>`:''}
+    </div>`:''}
     <div class="mf-money" style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid rgba(255,255,255,.2);padding-top:7px">
-      <span style="font-size:10px;font-weight:700;text-transform:uppercase;opacity:.8">Total egg revenue — all time</span>
+      <span style="font-size:10px;font-weight:700;text-transform:uppercase;opacity:.8">Total egg revenue — all time${crRev?' <span style="font-weight:400;text-transform:none;opacity:.8">(incl. cracked)</span>':''}</span>
       <span style="font-size:18px;font-weight:800;font-family:var(--fh);color:#A8E6CF">${fm(allRev)}</span></div></div>`;
   el.innerHTML=`
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
