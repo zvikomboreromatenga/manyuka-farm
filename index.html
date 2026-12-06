@@ -3437,6 +3437,7 @@ async function _sendScheduled(kind, subject, body){
 async function _checkScheduledMessages(){
   // Get the latest messages first, so ones already sent from another phone or the background are seen
   if(navigator.onLine){ try{ await _syncTable('messages'); }catch(e){} try{ await _syncTable('admin_tasks'); }catch(e){} }
+  try{ await _checkFeedCritical(); }catch(e){ console.warn('[feed critical]',e); }
   const zim=_zimNowParts();
   const hh=zim.hour, mm=zim.minute, dow=zim.dow;
   const zimToday=zim.dateStr;
@@ -3471,6 +3472,45 @@ async function _checkScheduledMessages(){
       }
     }
   }
+}
+
+// ── Feed critically low: message every admin ──
+// Runs on whichever phone checks in first (worker or admin), so admins hear even if they
+// haven't opened the app. One message per admin, per feed, per run-out date: the fixed id
+// means another phone or a later check can't send it twice. If more feed is bought or
+// counted the run-out date moves, so a new message goes out only if it gets critical again.
+const FEED_CRITICAL_DAYS=2;
+// Active feeding groups assigned this feed (chick groups also count their second feed)
+function feedGroupsUsing(p){
+  return activeFeedGroups().filter(g=>g.feed_product===p||(g.target==='chicks'&&g.feed_product2===p));
+}
+function feedCriticalBody(s){
+  const d=Math.max(0,Math.floor(s.daysLeft)), groups=feedGroupsUsing(s.p).map(feedTargetLabel);
+  return `🚨 ${feedLabel(s.p)} is critically low and needs to be replaced.\n\n`+
+    `• Left: about ${Math.round(s.kg)} kg (${Math.round(s.bags*10)/10} bags)\n`+
+    `• Used: about ${Math.round(s.daily*10)/10} kg a day${groups.length?` by ${groups.join(', ')}`:''}\n`+
+    `• Runs out: ${d<=0?'now — the store is empty or about to be':`in about ${d} day${d===1?'':'s'} (${fd(s.runOut)})`}\n\n`+
+    `Please buy more ${feedLabel(s.p)} now. When it arrives, record it as a Feed expense (with the bags) so the app's stock goes back up.`;
+}
+async function _checkFeedCritical(){
+  if(!navigator.onLine) return;
+  // Only feeds assigned to an active feeding group
+  const crit=allFeedStocks().filter(s=>!s.unknown&&s.daysLeft!=null&&Math.floor(s.daysLeft)<=FEED_CRITICAL_DAYS&&feedGroupsUsing(s.p).length);
+  if(!crit.length) return;
+  const admins=(C.app_users||[]).filter(u=>u.is_active!==false&&(u.role==='admin'||u.role==='main_admin'));
+  let tried={}; try{ tried=JSON.parse(localStorage.getItem('mf_feedcrit')||'{}'); }catch(e){}
+  let sent=false;
+  for(const s of crit) for(const a of admins){
+    const id=await scheduledMsgId('feed-critical:'+s.p,a.id,s.runOut);
+    if(tried[id]||(C.messages||[]).some(m=>m.id===id)) continue;
+    try{ await _sendMessage('system-feed-critical','Manyuka Farm',a.id,a.display_name||a.username,`🚨 Feed critically low — ${feedLabel(s.p)}`,feedCriticalBody(s),id); sent=true; }
+    catch(e){ if(!/duplicate key|23505|409/i.test(e&&e.message||'')){ console.warn('[feed critical]',e); continue; } }   // already sent from another phone = done
+    tried[id]=Date.now();
+  }
+  // forget ids older than 60 days
+  const cut=Date.now()-60*864e5; Object.keys(tried).forEach(k=>{ if(tried[k]<cut) delete tried[k]; });
+  try{ localStorage.setItem('mf_feedcrit',JSON.stringify(tried)); }catch(e){}
+  if(sent) rMessages();
 }
 
 function buildDailyDigestBody(user, zimToday){

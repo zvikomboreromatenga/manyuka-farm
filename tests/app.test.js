@@ -323,3 +323,36 @@ test('breakage %: broken ÷ eggs laid in the same period (BA broken at collectio
   assert.equal(app.run(`brkPct(${T.all},${T.laid.all})`), '8%');
   assert.equal(app.run('brkPct(0,0)'), '—');
 });
+
+// ─────────────────────────── Feed critically low ───────────────────────────
+test('feed critically low (2 days or less, assigned to an active feeding group): every active admin gets one message, never twice', async () => {
+  setData({
+    app_users: [
+      { id: 'a1', username: 'boss', role: 'main_admin' },
+      { id: 'a2', username: 'adm', role: 'admin' },
+      { id: 'a3', username: 'old', role: 'admin', is_active: false },
+      { id: 'w1', username: 'worker', role: 'worker' }],
+    feed_groups: [
+      { id: 'g1', target: 'layer', feed_product: 'layers_mash', grams: 120 },
+      { id: 'g2', target: 'ba', feed_product: 'old_mix', grams: 120, is_active: false }],   // no longer fed
+  });
+  app.run(`
+    navigator.onLine = true; localStorage.removeItem('mf_feedcrit'); var __sent = [];
+    _sendMessage = async (sid, sn, rid, rn, subj, body, fid) => { __sent.push({ rid, subj, body, fid }); C.messages = [{ id: fid }, ...(C.messages||[])]; };
+    rMessages = () => {};
+    allFeedStocks = () => [
+      { p: 'layers_mash', kg: 60, bags: 1.2, daily: 30, daysLeft: 2, runOut: '${ago(-2)}' },
+      { p: 'breeders_mash', kg: 300, bags: 6, daily: 30, daysLeft: 10, runOut: '${ago(-10)}' },
+      { p: 'old_mix', kg: 10, bags: 0.2, daily: 30, daysLeft: 0, runOut: '${TODAY}' },          // critical, but no active group
+      { p: 'spare_feed', kg: 5, bags: 0.1, daily: 30, daysLeft: 1, runOut: '${ago(-1)}' }];`);
+  await app.run('_checkFeedCritical()');
+  let sent = call('__sent');
+  assert.deepEqual(sent.map(m => m.rid).sort(), ['a1', 'a2']);          // admins only, active only
+  assert.match(sent[0].subj, /Feed critically low/);
+  assert.match(sent[0].body, /needs to be replaced/);
+  assert.match(sent[0].body, /in about 2 days/);
+  assert.match(sent[0].body, /Layer flock/);                              // names the feeding group
+  assert.ok(sent.every(m => /Layers Mash|layers_mash/i.test(m.subj)));    // unassigned feeds are ignored
+  await app.run('_checkFeedCritical()');                                  // a later check: nothing new
+  assert.equal(call('__sent').length, 2);
+});
