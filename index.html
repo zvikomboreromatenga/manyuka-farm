@@ -7601,30 +7601,29 @@ const brkPct=(n,d)=>d?`${Math.round(n/d*1000)/10}%`:'—';
 function renderBreakageLog(containerId,key){
   const el=document.getElementById(containerId);
   if(!el) return;
-  const T=_breakageTotals(), CS=crackedStock(), movedBy=_crackedInByRef();
+  const T=_breakageTotals(), CS=crackedStock();
   const L=T.laid, p=n=>brkPct(n,L.all);
   const tile=(n,l,d)=>`<div style="background:#FFF3E0;border-radius:6px;padding:6px 4px;text-align:center"><div style="font-size:15px;font-weight:700;color:#BF360C">${n}</div><div style="font-size:10px;color:#BF360C;font-weight:600">${brkPct(n,d)}</div><div style="font-size:9px;color:var(--mt);font-weight:700;text-transform:uppercase">${l}</div></div>`;
   const head=`<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:5px">${tile(T.today,'Today',L.today)}${tile(T.week,'Last 7 days',L.week)}${tile(T.month,'This month',L.month)}${tile(T.all,'All time',L.all)}</div>
     <div style="font-size:11px;color:var(--mt);margin-bottom:8px">% = share of eggs laid in that period. All time: ${T.collection} at collection (${p(T.collection)}) · ${T.report} reported later (${p(T.report)}) &nbsp;|&nbsp; 🥚 ${T.fertile} fertile (${p(T.fertile)}) · 🍳 ${T.table} table (${p(T.table)})${T.general?` · 📦 ${T.general} general (${p(T.general)})`:''}${CS.moved?` &nbsp;|&nbsp; 🟡 ${CS.moved} moved to sellable · ${CS.sold} sold`:''}</div>
-    ${_crackedPanel(CS)}`;
+    ${_crackedPanel(CS,T.all-CS.moved)}`;
   const rows=[...T.rows].sort((a,b)=>String(b.date).localeCompare(String(a.date))||new Date(b.created_at)-new Date(a.created_at));
   if(!rows.length){ el.innerHTML=head+'<div class="empty"><div class="ei">✅</div><p>No breakages recorded</p></div>'; return; }
   const kindTxt={fertile:'fertile',table:'table',general:''};
-  el.innerHTML=head+_cap(key,rows,containerId).map(r=>{
+  // The individual records stay folded away — open them only to check or delete one
+  el.innerHTML=head+`<details style="margin-top:2px"><summary style="cursor:pointer;font-size:11px;color:var(--mt)">Show each breakage record (${rows.length})</summary>`+_cap(key,rows,containerId).map(r=>{
     const tag=r.where==='collection'?`<span class="tag" style="background:var(--al);color:var(--a);margin-left:4px">At collection${r.flock?' · '+pEsc(r.flock):''}</span>`:`<span class="tag" style="background:#FFE0CC;color:#BF360C;margin-left:4px">Reported</span>`;
     const why=r.notes?pEsc(r.notes):(r.where==='collection'?'<i>no note on the egg log</i>':'<i>no reason given</i>');
     const del=r.where==='report'?`<button class="btn bd2 bsm" onclick="delBtn(this)" data-table="egg_breakages" data-id="${r.id}" data-label="Egg breakage">×</button>`:'';
-    const mv=movedBy.get(String(r.id))||0, left=r.count-mv;
-    const mvTag=mv?`<span class="tag" style="background:#FFF8E1;color:#8D6E00;margin-left:4px">🟡 ${mv} moved to sellable</span>`:'';
-    const mvBtn=left>0?`<button class="btn bsm" style="background:#FFF8E1;color:#8D6E00;border:1px solid #FFE082;font-weight:700;margin-right:3px" onclick="moveToSellable('${pEsc(String(r.id))}')">→ Sellable</button>`:'';
-    return `<div class="ri" style="background:#FFF8F3;border-color:#FFCCBC;margin-bottom:0"><div style="flex:1"><div class="rtt">💔 ${r.count} ${kindTxt[r.kind]}${kindTxt[r.kind]?' ':''}egg${r.count==1?'':'s'} broken${tag}${mvTag}</div><div class="rm">${fd(r.date)} · ${why}${r.created_by?' · by '+pEsc(whoName(r.created_by)):''}</div></div>${mvBtn}${del}</div>`;
-  }).join('');
+    return `<div class="ri" style="background:#FFF8F3;border-color:#FFCCBC;margin-bottom:0"><div style="flex:1"><div class="rtt">💔 ${r.count} ${kindTxt[r.kind]}${kindTxt[r.kind]?' ':''}egg${r.count==1?'':'s'} broken${tag}</div><div class="rm">${fd(r.date)} · ${why}${r.created_by?' · by '+pEsc(whoName(r.created_by)):''}</div></div>${del}</div>`;
+  }).join('')+'</details>';
 }
 
 // ── Cracked eggs for sale ──
-// Some broken eggs are only cracked and can still be sold at a discount. They are moved out of
-// a Breakage Log row into their own stock. cracked_eggs rows: type 'in' = set aside from a
-// breakage (source_id = the Breakage Log row id), 'out' = thrown away. Sales with item
+// Some broken eggs are only cracked and can still be sold at a discount. They are counted
+// into their own stock with the one → Sellable button (or the box on Report Breakage).
+// cracked_eggs rows: type 'in' = set aside (source_id = the breakage report, when made from
+// Report Breakage; empty from the → Sellable button), 'out' = thrown away. Sales with item
 // 'cracked_eggs' take them out. Fertile/table stock and the breakage counts don't change:
 // the eggs already left stock (or never entered it) when they broke.
 const CRACKED_WARN_DAYS=3;
@@ -7643,13 +7642,15 @@ function crackedStock(){
   const t=todayS(), old=left.filter(c=>pDays(c.date,t)>CRACKED_WARN_DAYS).reduce((s,c)=>s+c.count,0);
   return {moved,sold,thrown,available:Math.max(0,moved-sold-thrown),oldest:left[0]||null,old};
 }
-function _crackedPanel(cs){
-  if(!cs.moved) return '';
+// canMove = broken eggs not yet set aside (the most the → Sellable button will accept)
+function _crackedPanel(cs,canMove){
+  if(!cs.moved&&!(canMove>0)) return '';
   const age=cs.oldest?pDays(cs.oldest.date,todayS()):null;
   return `<div style="background:#FFF8E1;border:1px solid #FFE082;border-radius:8px;padding:8px 10px;margin-bottom:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
     <div style="flex:1;min-width:150px"><div style="font-size:13px;font-weight:700;color:#8D6E00">🟡 Cracked eggs for sale: ${cs.available}</div>
       <div style="font-size:10px;color:var(--mt)">${cs.moved} set aside · ${cs.sold} sold · ${cs.thrown} thrown out${cs.available&&age!=null?` · oldest ${age} day${age===1?'':'s'}`:''}</div>
       ${cs.old?`<div style="font-size:10px;color:var(--c);font-weight:700;margin-top:2px">⚠️ ${cs.old} set aside over ${CRACKED_WARN_DAYS} days ago — sell or throw out soon</div>`:''}</div>
+    ${canMove>0?`<button class="btn bsm" style="background:#FFF8E1;color:#8D6E00;border:1px solid #FFB300;font-weight:700" onclick="moveToSellable()">→ Sellable</button>`:''}
     ${cs.available?`<button class="btn bsm" style="background:#FFB300;color:#fff;border:none;font-weight:700" onclick="openCrackedSale()">💰 Sell</button>
     <button class="btn bs bsm" onclick="throwOutCracked()">🗑 Throw out</button>`:''}
     ${_crackedHistory()}</div>`;
@@ -7663,19 +7664,19 @@ function _crackedHistory(){
       <div style="flex:1">${r.type==='out'?'🗑 Threw out':'🟡 Set aside'} <b>${pNum(r.count)||0}</b> · ${fd(gd(r))}${r.notes?' · '+pEsc(r.notes):''}${r.created_by?' · by '+pEsc(whoName(r.created_by)):''}</div>
       <button class="btn bd2 bsm" onclick="delBtn(this)" data-table="cracked_eggs" data-id="${pEsc(String(r.id))}" data-label="${r.type==='out'?'Throw-out of':'Set-aside of'} ${pNum(r.count)||0} cracked eggs">Undo</button></div>`).join('')}</details>`;
 }
-async function moveToSellable(rowId){
-  const r=_breakageRows().find(x=>String(x.id)===String(rowId));
-  if(!r){ toast('That breakage record was not found'); return; }
-  const left=r.count-(_crackedInByRef().get(String(r.id))||0);
-  if(left<1){ toast('All eggs from this breakage are already set aside'); return; }
-  const f=await uiForm(`🟡 Move to sellable\n${r.count} egg${r.count===1?'':'s'} broken on ${fd(r.date)}${left<r.count?` — ${r.count-left} already set aside`:''}. How many are only cracked and can still be sold at a discount?`,
-    [{k:'n',label:`Eggs to sell (up to ${left})`,type:'number',value:String(left)},{k:'note',label:'Note (optional)',value:''}],{ok:'Move to sellable'});
+// One button: count the cracked-but-sellable eggs whenever you like and add them to cracked
+// stock. It can't take more than the eggs broken so far minus those already set aside.
+async function moveToSellable(){
+  const T=_breakageTotals(), cs=crackedStock(), left=T.all-cs.moved;
+  if(left<1){ toast('All broken eggs are already set aside'); return; }
+  const f=await uiForm(`🟡 Move broken eggs to sellable\n${T.all} egg${T.all===1?'':'s'} broken so far, ${cs.moved} already set aside. How many are only cracked and can still be sold at a discount?`,
+    [{k:'n',label:`Eggs to sell (up to ${left})`,type:'number',value:''},{k:'note',label:'Note (optional)',value:''}],{ok:'Move to sellable'});
   if(!f) return;
   const n=parseInt(f.n)||0;
   if(n<1){ toast('Enter how many eggs can be sold'); return; }
-  if(n>left){ toast(`Only ${left} egg${left===1?'':'s'} left on this breakage`); return; }
-  const rec={id:uid(),date:todayS(),created_at:nowISO(),type:'in',count:n,source_id:String(r.id),notes:(f.note||'').trim()||null};
-  const wasQueued=await withApproval(`Cracked eggs — ${n} set aside to sell (breakage of ${fd(r.date)})`, async()=>{ await upsert('cracked_eggs',rec); });
+  if(n>left){ toast(`Only ${left} broken egg${left===1?'':'s'} not yet set aside`); return; }
+  const rec={id:uid(),date:todayS(),created_at:nowISO(),type:'in',count:n,source_id:null,notes:(f.note||'').trim()||null};
+  const wasQueued=await withApproval(`Cracked eggs — ${n} set aside to sell`, async()=>{ await upsert('cracked_eggs',rec); });
   if(wasQueued) return;
   toast(`🟡 ${n} cracked egg${n===1?'':'s'} set aside for sale`);
 }
