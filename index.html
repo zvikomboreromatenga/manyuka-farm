@@ -7584,18 +7584,28 @@ function _breakageTotals(){
   const rows=_breakageRows();
   const t=todayS(), d7=addDays(t,-6), mo=t.slice(0,7);
   const sum=f=>rows.filter(f).reduce((s,r)=>s+r.count,0);
+  // Eggs laid, to turn breakages into a %: everything collected, counting the eggs broken at
+  // collection (the BA total is graded eggs only; a flock's total already includes its broken)
+  const laidRows=[...(C.eggs||[]).map(r=>({date:gd(r),n:(pNum(r.count)||0)+(pNum(r.brk_hatchery)||0)+(pNum(r.brk_table)||0)+(pNum(r.brk_general)||0)})),
+    ...(C.flock_eggs||[]).map(r=>({date:gd(r),n:pNum(r.total)||0})),...(C.layer_eggs||[]).map(r=>({date:gd(r),n:pNum(r.count)||0}))];
+  const laid=f=>laidRows.filter(f).reduce((s,r)=>s+r.n,0);
+  const inToday=r=>r.date===t, inWeek=r=>r.date>=d7&&r.date<=t, inMonth=r=>String(r.date).slice(0,7)===mo, any=()=>true;
   return {rows,
-    today:sum(r=>r.date===t), week:sum(r=>r.date>=d7&&r.date<=t), month:sum(r=>String(r.date).slice(0,7)===mo), all:sum(()=>true),
+    today:sum(inToday), week:sum(inWeek), month:sum(inMonth), all:sum(any),
+    laid:{today:laid(inToday),week:laid(inWeek),month:laid(inMonth),all:laid(any)},
     collection:sum(r=>r.where==='collection'), report:sum(r=>r.where==='report'),
     fertile:sum(r=>r.kind==='fertile'), table:sum(r=>r.kind==='table'), general:sum(r=>r.kind==='general')};
 }
+// Broken as a % of eggs laid, e.g. "1.2%" ("—" when nothing was laid)
+const brkPct=(n,d)=>d?`${Math.round(n/d*1000)/10}%`:'—';
 function renderBreakageLog(containerId,key){
   const el=document.getElementById(containerId);
   if(!el) return;
   const T=_breakageTotals(), CS=crackedStock(), movedBy=_crackedInByRef();
-  const tile=(n,l)=>`<div style="background:#FFF3E0;border-radius:6px;padding:6px 4px;text-align:center"><div style="font-size:15px;font-weight:700;color:#BF360C">${n}</div><div style="font-size:9px;color:var(--mt);font-weight:700;text-transform:uppercase">${l}</div></div>`;
-  const head=`<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:5px">${tile(T.today,'Today')}${tile(T.week,'Last 7 days')}${tile(T.month,'This month')}${tile(T.all,'All time')}</div>
-    <div style="font-size:11px;color:var(--mt);margin-bottom:8px">All time: ${T.collection} at collection · ${T.report} reported later &nbsp;|&nbsp; 🥚 ${T.fertile} fertile · 🍳 ${T.table} table${T.general?` · 📦 ${T.general} general`:''}${CS.moved?` &nbsp;|&nbsp; 🟡 ${CS.moved} moved to sellable · ${CS.sold} sold`:''}</div>
+  const L=T.laid, p=n=>brkPct(n,L.all);
+  const tile=(n,l,d)=>`<div style="background:#FFF3E0;border-radius:6px;padding:6px 4px;text-align:center"><div style="font-size:15px;font-weight:700;color:#BF360C">${n}</div><div style="font-size:10px;color:#BF360C;font-weight:600">${brkPct(n,d)}</div><div style="font-size:9px;color:var(--mt);font-weight:700;text-transform:uppercase">${l}</div></div>`;
+  const head=`<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:5px">${tile(T.today,'Today',L.today)}${tile(T.week,'Last 7 days',L.week)}${tile(T.month,'This month',L.month)}${tile(T.all,'All time',L.all)}</div>
+    <div style="font-size:11px;color:var(--mt);margin-bottom:8px">% = share of eggs laid in that period. All time: ${T.collection} at collection (${p(T.collection)}) · ${T.report} reported later (${p(T.report)}) &nbsp;|&nbsp; 🥚 ${T.fertile} fertile (${p(T.fertile)}) · 🍳 ${T.table} table (${p(T.table)})${T.general?` · 📦 ${T.general} general (${p(T.general)})`:''}${CS.moved?` &nbsp;|&nbsp; 🟡 ${CS.moved} moved to sellable · ${CS.sold} sold`:''}</div>
     ${_crackedPanel(CS)}`;
   const rows=[...T.rows].sort((a,b)=>String(b.date).localeCompare(String(a.date))||new Date(b.created_at)-new Date(a.created_at));
   if(!rows.length){ el.innerHTML=head+'<div class="empty"><div class="ei">✅</div><p>No breakages recorded</p></div>'; return; }
@@ -14204,9 +14214,10 @@ function _renderEggTracker(){
       ${fer.map(x=>col('🥚 Fertile — '+pEsc(breedTitle(x.b)),x,true)).join('')}${col('🍳 Table Eggs',tab,false)}
       <div style="background:rgba(255,138,128,.12);border:1px solid rgba(255,138,128,.35);border-radius:7px;padding:8px 10px">
         <div style="font-size:9px;opacity:.75;font-weight:700;text-transform:uppercase;margin-bottom:2px">💔 Breakages</div>
-        ${line('Total broken',BT.all,fCr(BT.all),'#FF8A80')}${line('At collection',BT.collection,fCr(BT.collection))}${line('Reported later',BT.report,fCr(BT.report))}
-        <div style="font-size:9px;opacity:.65;margin-top:2px">🥚 ${BT.fertile} fertile · 🍳 ${BT.table} table${BT.general?` · 📦 ${BT.general} general`:''}</div>
-        <div style="border-top:1px solid rgba(255,255,255,.15);margin-top:4px">${line('This month',BT.month,fCr(BT.month))}${line('Last 7 days',BT.week,fCr(BT.week))}</div>
+        ${line('Total broken',BT.all,fCr(BT.all)+' · '+brkPct(BT.all,BT.laid.all),'#FF8A80')}${line('At collection',BT.collection,fCr(BT.collection)+' · '+brkPct(BT.collection,BT.laid.all))}${line('Reported later',BT.report,fCr(BT.report)+' · '+brkPct(BT.report,BT.laid.all))}
+        <div style="font-size:9px;opacity:.65;margin-top:2px">🥚 ${BT.fertile} fertile (${brkPct(BT.fertile,BT.laid.all)}) · 🍳 ${BT.table} table (${brkPct(BT.table,BT.laid.all)})${BT.general?` · 📦 ${BT.general} general (${brkPct(BT.general,BT.laid.all)})`:''}</div>
+        <div style="border-top:1px solid rgba(255,255,255,.15);margin-top:4px">${line('This month',BT.month,fCr(BT.month)+' · '+brkPct(BT.month,BT.laid.month))}${line('Last 7 days',BT.week,fCr(BT.week)+' · '+brkPct(BT.week,BT.laid.week))}${line('Today',BT.today,fCr(BT.today)+' · '+brkPct(BT.today,BT.laid.today))}</div>
+        <div style="font-size:8px;opacity:.5;margin-top:3px">% = share of eggs laid in that period</div>
         ${CS.moved?`<div style="border-top:1px solid rgba(255,255,255,.15);margin-top:4px">
           ${line('🟡 Cracked set aside',CS.moved,fCr(CS.moved),'#FFD180')}${line('Cracked sold',CS.sold,fCr(CS.sold))}${CS.thrown?line('Thrown out',CS.thrown,fCr(CS.thrown)):''}${line('Cracked on hand',CS.available,fCr(CS.available),CS.old?'#FF8A80':'#A8E6CF')}
           <div class="mf-money">${line('Cracked revenue',fm(crRev),'','#A8E6CF')}</div></div>`:''}

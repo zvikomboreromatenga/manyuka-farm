@@ -308,3 +308,18 @@ test('cracked eggs: counted in monthly figures and the weekly summary', () => {
   assert.match(body, /Cracked eggs for sale: 2/);
   assert.match(body, /Sold 6 Cracked Eggs \(discount\)/);
 });
+
+test('breakage %: broken ÷ eggs laid in the same period (BA broken at collection added to the BA total)', () => {
+  setData({
+    eggs: [{ id: id(), date: ago(1), created_at: at(ago(1)), count: 90, hatchery: 60, table_eggs: 30, brk_hatchery: 6, brk_general: 4 }],
+    flock_eggs: [{ id: id(), date: ago(2), created_at: at(ago(2)), flock_id: 'f1', total: 50, hatchery: 45, table_eggs: 0, broken: 5 }],
+    layer_eggs: [{ id: id(), date: '2026-10-10', created_at: at('2026-10-10'), count: 100 }],      // last month
+    egg_breakages: [{ id: id(), date: ago(1), created_at: at(ago(1)), source: 'table', count: 5, notes: 'Dropped' }],
+  });
+  const T = call('_breakageTotals()');
+  assert.deepEqual(T.laid, { today: 0, week: 150, month: 150, all: 250 });
+  assert.equal(T.week, 20);
+  assert.equal(app.run('brkPct(20,150)'), '13.3%');
+  assert.equal(app.run(`brkPct(${T.all},${T.laid.all})`), '8%');
+  assert.equal(app.run('brkPct(0,0)'), '—');
+});
