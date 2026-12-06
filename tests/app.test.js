@@ -355,4 +355,11 @@ test('feed critically low (2 days or less, assigned to an active feeding group):
   assert.ok(sent.every(m => /Layers Mash|layers_mash/i.test(m.subj)));    // unassigned feeds are ignored
   await app.run('_checkFeedCritical()');                                  // a later check: nothing new
   assert.equal(call('__sent').length, 2);
+  // the home page shows the same feeds in a red banner
+  app.run(`var __hb = { style: {}, innerHTML: '' }; document.getElementById = id => id === 'home-feed-critical' ? __hb : null; renderFeedCriticalBanner();`);
+  const banner = app.run('__hb.innerHTML');
+  assert.equal(app.run('__hb.style.display'), 'block');
+  assert.match(banner, /Feed critically low/);
+  assert.match(banner, /runs out in <b>2 days/);
+  assert.equal((banner.match(/Feed critically low/g) || []).length, 1);   // unassigned feeds left out
 });

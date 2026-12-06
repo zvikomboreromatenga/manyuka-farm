@@ -549,6 +549,8 @@ body.worker .tbar .tgrid { grid-template-columns: repeat(2,1fr) !important; }
     <div class="ti"><div class="tn2" id="d-sales">—</div><div class="tl2">Sales</div></div>
     <div class="ti"><div class="tn2" id="d-exp">—</div><div class="tl2">Expenses</div></div>
   </div></div>
+  <!-- Feed critically low (2 days or less) — filled by renderFeedCriticalBanner() -->
+  <div id="home-feed-critical" style="display:none"></div>
   <!-- Weather widget — Buhera, Zimbabwe -->
   <div id="weather-card" style="margin-bottom:10px;background:linear-gradient(135deg,#1B4332,#2D6A4F);border-radius:10px;padding:10px 14px;color:#fff">
     <div style="display:flex;justify-content:space-between;align-items:center">
@@ -3484,6 +3486,22 @@ const FEED_CRITICAL_DAYS=2;
 function feedGroupsUsing(p){
   return activeFeedGroups().filter(g=>g.feed_product===p||(g.target==='chicks'&&g.feed_product2===p));
 }
+// Feeds at 2 days or less that an active feeding group is assigned (home banner + admin message)
+function feedCriticalStocks(){
+  return allFeedStocks().filter(s=>!s.unknown&&s.daysLeft!=null&&Math.floor(s.daysLeft)<=FEED_CRITICAL_DAYS&&feedGroupsUsing(s.p).length);
+}
+// Red banner on the home page while any feed is critically low
+function renderFeedCriticalBanner(){
+  const el=document.getElementById('home-feed-critical'); if(!el) return;
+  let crit=[]; try{ crit=feedCriticalStocks(); }catch(e){}
+  if(!crit.length){ el.style.display='none'; el.innerHTML=''; return; }
+  el.style.display='block';
+  el.innerHTML=crit.map(s=>{ const d=Math.max(0,Math.floor(s.daysLeft)), groups=feedGroupsUsing(s.p).map(feedTargetLabel).join(', ');
+    return `<div onclick="_feedFrom='dash';sv('feed')" style="cursor:pointer;background:var(--cl);border:1px solid var(--c);border-left:5px solid var(--c);border-radius:8px;padding:9px 12px;margin-bottom:8px;color:var(--c)">
+      <div style="font-size:13px;font-weight:800">🚨 Feed critically low — ${pEsc(feedLabel(s.p))}</div>
+      <div style="font-size:11px;margin-top:2px;color:var(--tx)">About <b>${Math.round(s.bags*10)/10} bags</b> (${Math.round(s.kg)} kg) left · ${d<=0?'<b>runs out now</b>':`runs out in <b>${d} day${d===1?'':'s'}</b> (${fd(s.runOut)})`}${groups?' · '+pEsc(groups):''}</div>
+      <div style="font-size:11px;font-weight:700;margin-top:3px">Needs to be replaced — buy more now ›</div></div>`; }).join('');
+}
 function feedCriticalBody(s){
   const d=Math.max(0,Math.floor(s.daysLeft)), groups=feedGroupsUsing(s.p).map(feedTargetLabel);
   return `🚨 ${feedLabel(s.p)} is critically low and needs to be replaced.\n\n`+
@@ -3494,8 +3512,7 @@ function feedCriticalBody(s){
 }
 async function _checkFeedCritical(){
   if(!navigator.onLine) return;
-  // Only feeds assigned to an active feeding group
-  const crit=allFeedStocks().filter(s=>!s.unknown&&s.daysLeft!=null&&Math.floor(s.daysLeft)<=FEED_CRITICAL_DAYS&&feedGroupsUsing(s.p).length);
+  const crit=feedCriticalStocks();   // only feeds assigned to an active feeding group
   if(!crit.length) return;
   const admins=(C.app_users||[]).filter(u=>u.is_active!==false&&(u.role==='admin'||u.role==='main_admin'));
   let tried={}; try{ tried=JSON.parse(localStorage.getItem('mf_feedcrit')||'{}'); }catch(e){}
@@ -6093,6 +6110,7 @@ function renderWeeklyEggTracker(containerEl, labelEl){
 }
 function rDash(){
   const t=todayS();
+  renderFeedCriticalBanner();
   const dBAn=C.eggs.filter(e=>gd(e)===t).reduce((s,e)=>s+(e.count||0),0);
   const dLEn=C.layer_eggs.filter(e=>gd(e)===t).reduce((s,e)=>s+(e.count||0),0);
   document.getElementById('d-ba').textContent=dBAn;
