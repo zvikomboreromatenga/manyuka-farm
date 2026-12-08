@@ -247,6 +247,7 @@ body.worker .tbar .tgrid { grid-template-columns: repeat(2,1fr) !important; }
     </button>
   </div>
   <button onclick="openChangePw()" style="width:100%;text-align:left;padding:8px;border:none;background:none;cursor:pointer;font-family:var(--fb);font-size:13px;border-radius:6px" onmouseover="this.style.background='var(--gl)'" onmouseout="this.style.background='none'">🔑 Change Passcode</button>
+  <button onclick="openWrappedList()" style="width:100%;text-align:left;padding:8px;border:none;background:none;cursor:pointer;font-family:var(--fb);font-size:13px;border-radius:6px" onmouseover="this.style.background='var(--gl)'" onmouseout="this.style.background='none'">🎁 My Wrapped</button>
   <button onclick="openMyRequests()" style="width:100%;text-align:left;padding:8px;border:none;background:none;cursor:pointer;font-family:var(--fb);font-size:13px;border-radius:6px" onmouseover="this.style.background='var(--gl)'" onmouseout="this.style.background='none'">📋 My Requests<span id="my-requests-badge" style="display:none;background:var(--c);color:#fff;border-radius:10px;padding:1px 5px;font-size:10px;font-weight:700;margin-left:6px">0</span></button>
   <button onclick="doLogout()" style="width:100%;text-align:left;padding:8px;border:none;background:none;cursor:pointer;font-family:var(--fb);font-size:13px;color:var(--c);border-radius:6px" onmouseover="this.style.background='var(--cl)'" onmouseout="this.style.background='none'">🚪 Log Out</button>
 </div>
@@ -637,7 +638,38 @@ body.worker .tbar .tgrid { grid-template-columns: repeat(2,1fr) !important; }
     <button onclick="document.getElementById('mGreeting').style.display='none'" style="background:var(--g);color:#fff;border:none;border-radius:20px;padding:9px 28px;font-family:var(--fb);font-size:13px;font-weight:700;cursor:pointer">Let's go 🚀</button>
   </div>
 </div>
+<!-- Yearly Wrapped — story player and list (see YEARLY WRAPPED) -->
+<div id="wrapView" style="display:none"></div>
+<div class="mo" id="mWrapped" style="display:none"><div class="md" style="max-height:80vh;overflow-y:auto;max-width:380px">
+  <div class="mh"><div class="mt2">🎁 Wrapped</div><button class="xb" onclick="cm('mWrapped')">×</button></div>
+  <div id="wrapped-list"></div>
+</div></div>
 <style>
+#wrapView *{box-sizing:border-box}
+#wrapView{position:fixed;inset:0;z-index:1200;color:#fff;font-family:var(--fb);user-select:none;-webkit-user-select:none;overflow:hidden}
+#wrapView .wr-bars{position:absolute;top:10px;left:10px;right:10px;display:flex;gap:4px;z-index:3}
+#wrapView .wr-bar{flex:1;height:3px;border-radius:2px;background:rgba(255,255,255,.3);overflow:hidden}
+#wrapView .wr-bar i{display:block;height:100%;width:0;background:#fff}
+#wrapView .wr-bar.done i{width:100%}
+#wrapView .wr-bar.on i{animation:wrBar var(--wr-ms,7000ms) linear forwards}
+#wrapView .wr-x{position:absolute;top:20px;right:12px;z-index:4;background:rgba(0,0,0,.25);border:none;color:#fff;font-size:20px;width:34px;height:34px;border-radius:50%;cursor:pointer}
+#wrapView .wr-top{position:absolute;top:24px;left:16px;z-index:3;font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;opacity:.85}
+#wrapView .wr-slide{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;padding:70px 28px 60px;text-align:left}
+#wrapView .wr-slide>*{animation:wrUp .6s cubic-bezier(.2,.8,.2,1) both}
+#wrapView .wr-slide>*:nth-child(2){animation-delay:.25s}#wrapView .wr-slide>*:nth-child(3){animation-delay:.6s}
+#wrapView .wr-slide>*:nth-child(4){animation-delay:.95s}#wrapView .wr-slide>*:nth-child(5){animation-delay:1.3s}#wrapView .wr-slide>*:nth-child(6){animation-delay:1.65s}
+#wrapView .wr-k{font-size:15px;font-weight:600;opacity:.9;margin-bottom:6px}
+#wrapView .wr-big{font-family:var(--fh);font-size:64px;font-weight:800;line-height:1;margin:4px 0 10px;letter-spacing:-1px}
+#wrapView .wr-mid{font-family:var(--fh);font-size:30px;font-weight:800;line-height:1.15;margin-bottom:10px}
+#wrapView .wr-s{font-size:15px;line-height:1.45;opacity:.92;margin-top:6px}
+#wrapView .wr-row{display:flex;align-items:center;gap:12px;font-size:18px;font-weight:700;margin:7px 0}
+#wrapView .wr-row b{font-family:var(--fh);font-size:26px;min-width:28px;opacity:.6}
+#wrapView .wr-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+#wrapView .wr-grid div{background:rgba(0,0,0,.18);border-radius:12px;padding:10px 12px;font-size:12px;opacity:.95}
+#wrapView .wr-grid b{display:block;font-family:var(--fh);font-size:22px}
+#wrapView .wr-hint{position:absolute;bottom:34px;left:0;right:0;text-align:center;font-size:11px;opacity:.6}
+@keyframes wrBar{from{width:0}to{width:100%}}
+@keyframes wrUp{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:none}}
 @keyframes greetIn{from{transform:scale(.85);opacity:0}to{transform:scale(1);opacity:1}}
 </style>
 
@@ -2395,6 +2427,7 @@ function setLoadMsg(msg, pct){
   const bar=document.getElementById('load-bar'); if(bar) bar.style.width=pct+'%';
 }
 
+let _lastLoadOk=0;   // when data last loaded from the server (Wrapped waits for it)
 async function loadAll(){
   // DEMO MODE: never touch Supabase — all data is fake and local only
   if(_currentUser && _currentUser.is_demo) return true;
@@ -2433,6 +2466,7 @@ async function loadAll(){
   // Full history + change-only refresh (see DATA SYNC ENGINE). Older records are
   // never dropped; each refresh only downloads what changed since the last one.
   const anyOk = await _syncAll();
+  if(anyOk) _lastLoadOk=Date.now();
   applyQueue();
   saveCache();
   setLoadMsg(anyOk ? 'Ready!' : 'Loaded from cache', 100);
@@ -4449,6 +4483,203 @@ function showLoginGreeting(user){
     const m=document.getElementById('mGreeting');
     if(m&&m.style.display!=='none') m.style.display='none';
   },8000);
+}
+
+// ════════ YEARLY WRAPPED ════════
+// Each user's year in the app, played as a story at their first login from 1 December.
+// It is worked out once from the records they entered (created_by) and saved in farm_settings
+// as 'wrapped:<year>:<username>', so it can be replayed from the menu (🎁 My Wrapped) until
+// 31 December and then stays in the archive for good, even if old records are trimmed later.
+const WRAP_OPEN_MONTH=12;
+const WRAP_RANK_SKIP=new Set(['sales','layer_sales','expenses','cash_ledger']);   // workers' phones don't hold everyone's copies of these
+const WRAP_CAT={eggs:['🥚','Egg collections'],layer_eggs:['🥚','Egg collections'],flock_eggs:['🥚','Egg collections'],
+  sales:['💰','Sales'],layer_sales:['💰','Sales'],orders:['📋','Orders'],expenses:['🧾','Expenses'],cash_ledger:['💵','Cash book entries'],
+  notes:['📝','Notes'],egg_breakages:['💔','Breakage reports'],cracked_eggs:['💔','Breakage reports'],egg_transfers:['🔁','Egg transfers'],
+  incubator:['🐣','Incubator batches'],incubator_readings:['🌡️','Incubator readings'],goat_kids:['🐐','Births'],herd_births:['🐐','Births'],
+  goat_count:['🔢','Head counts'],ba_count:['🔢','Head counts'],layer_count:['🔢','Head counts'],
+  goat_mortality:['🕊️','Losses recorded'],bird_mortality:['🕊️','Losses recorded'],herd_events:['🐄','Herd events'],
+  flocks:['🐓','Flock records'],flock_moves:['🐓','Flock records'],herds:['🐄','Herd events'],
+  plantings:['🌱','Crop records'],crop_logs:['🌱','Crop records'],feed_groups:['🌾','Feed records'],feed_counts:['🌾','Feed records'],
+  inventory_items:['📦','Store records'],inventory_moves:['📦','Store records'],vaccinations:['💉','Vaccinations & treatments'],tick_treatments:['💉','Vaccinations & treatments']};
+const WRAP_MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const WRAP_DAYS=['Sundays','Mondays','Tuesdays','Wednesdays','Thursdays','Fridays','Saturdays'];
+const _wrapTables=()=>Object.keys(TABLE_COLS).filter(t=>t!=='customers'&&TABLE_COLS[t].includes('created_by'));
+const _wrapKey=(y,un)=>'wrapped:'+y+':'+un;
+const _wrapN=n=>Math.round(n||0).toLocaleString('en-US');
+const _wrapM=n=>'$'+_wrapN(n);
+const _wrapDay=d=>`${+d.slice(8,10)} ${WRAP_MONTHS[+d.slice(5,7)-1].slice(0,3)}`;
+function _wrapLocalDay(r){ const t=pTime(r); if(!t) return gd(r); const d=new Date(t); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function _wrapClock(m){ const h=Math.floor(m/60)%24,mm=m%60; return `${h%12||12}:${String(mm).padStart(2,'0')} ${h<12?'am':'pm'}`; }
+
+function wrappedStats(un,y,to,worker){
+  const from=y+'-01-01', inY=r=>{ const d=gd(r); return d>=from&&d<=to; };
+  const mine=[], cats={}, perUser={};
+  let farmEggs=0;
+  const eggsOf=(t,r)=>t==='eggs'||t==='layer_eggs'?pNum(r.count):t==='flock_eggs'?pNum(r.total):0;
+  _wrapTables().forEach(t=>(C[t]||[]).forEach(r=>{
+    if(!inY(r)) return;
+    farmEggs+=eggsOf(t,r);
+    const by=r.created_by; if(!by) return;
+    if(!WRAP_RANK_SKIP.has(t)&&(by!=='admin'||un==='admin')) perUser[by]=(perUser[by]||0)+1;
+    if(by!==un) return;
+    mine.push([t,r]);
+    const c=WRAP_CAT[t]||['📄',t.replace(/_/g,' ')]; const k=c[1]; cats[k]=cats[k]||{i:c[0],l:k,n:0}; cats[k].n++;
+  }));
+  const s={year:y,from,to,total:mine.length,worker:!!worker};
+  if(!mine.length) return s;
+  // when and how often
+  const days=[...new Set(mine.map(([,r])=>_wrapLocalDay(r)).filter(d=>d&&d.slice(0,4)==String(y)))].sort();
+  let streak=1,run=1; for(let i=1;i<days.length;i++){ run=addDays(days[i-1],1)===days[i]?run+1:1; if(run>streak) streak=run; }
+  const byM=new Array(12).fill(0), byW=new Array(7).fill(0);
+  mine.forEach(([,r])=>{ const d=_wrapLocalDay(r); if(!d) return; byM[+d.slice(5,7)-1]++; byW[new Date(d+'T12:00:00').getDay()]++; });
+  const top=a=>a.indexOf(Math.max(...a));
+  let early=null,late=null;   // the farm day runs 3am → 3am, so late-night entries count as late, not early
+  mine.forEach(([,r])=>{ if(!r.created_at) return; const d=new Date(r.created_at); if(isNaN(d)) return;
+    const m=d.getHours()*60+d.getMinutes(); if(!m&&!d.getSeconds()) return;   // midnight stamps are back-filled records
+    const sh=(m-180+1440)%1440; if(early==null||sh<early) early=sh; if(late==null||sh>late) late=sh; });
+  Object.assign(s,{days:days.length,streak:days.length?streak:0,month:WRAP_MONTHS[top(byM)],monthN:Math.max(...byM),weekday:WRAP_DAYS[top(byW)],
+    early:early!=null?_wrapClock(early+180):null,late:late!=null&&late-early>=60?_wrapClock(late+180):null,
+    cats:Object.values(cats).sort((a,b)=>b.n-a.n).slice(0,5)});
+  // eggs
+  s.eggs=mine.reduce((a,[t,r])=>a+eggsOf(t,r),0); s.farmEggs=farmEggs;
+  s.eggShare=farmEggs?Math.round(s.eggs/farmEggs*100):0;
+  // hatching
+  const inc=mine.filter(([t])=>t==='incubator').map(([,r])=>r);
+  s.setEggs=inc.reduce((a,r)=>a+pNum(r.egg_count),0); s.hatched=inc.reduce((a,r)=>a+pNum(r.hatched),0);
+  // animals cared for
+  s.health=mine.filter(([t])=>t==='vaccinations'||t==='tick_treatments').length;
+  s.births=mine.filter(([t])=>t==='goat_kids'||t==='herd_births').reduce((a,[t,r])=>a+(t==='goat_kids'?pNum(r.kid_count):pNum(r.count)),0);
+  // sales — not on workers' phones (no money there)
+  if(!worker){ const sl=mine.filter(([t])=>t==='sales'||t==='layer_sales').map(([,r])=>r); s.sales=sl.length; s.salesAmt=sl.reduce((a,r)=>a+pNum(r.amount),0); }
+  // place in the team
+  const ranked=Object.entries(perUser).sort((a,b)=>b[1]-a[1]);
+  s.team=ranked.length; s.rank=ranked.findIndex(([u])=>u===un)+1||null;
+  return s;
+}
+
+function wrapSnap(y,un){
+  const r=(C.farm_settings||[]).find(x=>x.id===_wrapKey(y,un)); if(!r) return null;
+  try{ return typeof r.value==='string'?JSON.parse(r.value):r.value; }catch(e){ return null; }
+}
+function _wrapYears(un){
+  const suf=':'+un;
+  return (C.farm_settings||[]).filter(x=>String(x.id).startsWith('wrapped:')&&String(x.id).endsWith(suf))
+    .map(x=>+String(x.id).split(':')[1]).filter(Boolean).sort((a,b)=>b-a);
+}
+const _wrapOpen=y=>{ const t=todayS(),cy=+t.slice(0,4); return y<cy||(y===cy&&+t.slice(5,7)>=WRAP_OPEN_MONTH); };
+async function _saveWrap(s){ await upsert('farm_settings',{id:_wrapKey(s.year,s.username),value:JSON.stringify(s),created_at:nowISO()}); }
+function makeWrapped(user,y){
+  const t=todayS(), to=y<+t.slice(0,4)?y+'-12-31':t;
+  const st=wrappedStats(user.username,y,to,_isWorker());
+  if(!st.total) return null;
+  return {year:y,username:user.username,name:user.display_name||user.username,made_at:nowISO(),seen_at:null,stats:st};
+}
+async function _waitForLoad(ms){ const t0=Date.now(); while(!_lastLoadOk&&Date.now()-t0<ms) await new Promise(r=>setTimeout(r,1500)); return !!_lastLoadOk; }
+
+// At login: make this year's Wrapped (or last year's, if they missed December) and play it once
+async function maybeShowWrapped(user){
+  if(!user||user.is_demo) return;
+  if(!await _waitForLoad(60000)) return;   // offline — try again at the next login
+  if(!_currentUser||_currentUser.id!==user.id) return;
+  const cy=+todayS().slice(0,4);
+  for(const y of [cy,cy-1]){
+    if(!_wrapOpen(y)) continue;
+    let s=wrapSnap(y,user.username);
+    if(!s){ s=makeWrapped(user,y); if(!s) continue; await _saveWrap(s); }
+    const lk='mf_wrap_seen_'+_wrapKey(y,user.username);
+    if(s.seen_at||localStorage.getItem(lk)) continue;
+    localStorage.setItem(lk,'1');
+    s.seen_at=nowISO(); _saveWrap(s).catch(()=>{});
+    const g=document.getElementById('mGreeting'); if(g) g.style.display='none';
+    playWrapped(s);
+    return;
+  }
+}
+
+// ── Story slides ──
+const WRAP_BG=['linear-gradient(160deg,#1f6f43,#0d3b24)','linear-gradient(160deg,#e0a526,#b4531b)','linear-gradient(160deg,#7b3fa0,#2b1a5c)',
+  'linear-gradient(160deg,#d64561,#7a1f3d)','linear-gradient(160deg,#1d7fa8,#123e66)','linear-gradient(160deg,#4f8a2b,#1f4a1a)',
+  'linear-gradient(160deg,#c2562c,#5e2414)','linear-gradient(160deg,#2b2b2b,#0f3d2a)'];
+function wrapSlides(s){
+  const st=s.stats||{}, first=String(s.name||'').split(' ')[0]||s.name, y=s.year, out=[];
+  const period=st.to&&st.to.slice(5)!=='12-31'?`1 Jan – ${_wrapDay(st.to)}`:'the whole year';
+  out.push(`<div class="wr-k">Manyuka Farm · ${y}</div><div class="wr-mid">${pEsc(first)}, this was your ${y}.</div><div class="wr-s">Everything you put into the farm app over ${period}. Tap to go on →</div>`);
+  out.push(`<div class="wr-k">You made</div><div class="wr-big">${_wrapN(st.total)}</div><div class="wr-mid">entries in the app</div>
+    <div class="wr-s">on <b>${_wrapN(st.days)}</b> different days${st.streak>1?` — your longest run was <b>${st.streak} days in a row</b>`:''}.</div>`);
+  if(st.cats&&st.cats.length) out.push(`<div class="wr-k">What you did most</div>${st.cats.map((c,i)=>`<div class="wr-row"><b>${i+1}</b><span>${c.i} ${pEsc(c.l)}</span><span style="margin-left:auto;opacity:.8;font-size:15px">${_wrapN(c.n)}</span></div>`).join('')}`);
+  if(st.eggs) out.push(`<div class="wr-k">You recorded</div><div class="wr-big">${_wrapN(st.eggs)}</div><div class="wr-mid">eggs 🥚</div>
+    <div class="wr-s">That's about <b>${_wrapN(st.eggs/CRATE)} crates</b>${st.eggShare?` — <b>${st.eggShare}%</b> of all the eggs collected on the farm this year`:''}.</div>`);
+  if(st.setEggs) out.push(`<div class="wr-k">In the incubator</div><div class="wr-big">${_wrapN(st.setEggs)}</div><div class="wr-mid">eggs set</div>
+    ${st.hatched?`<div class="wr-s"><b>${_wrapN(st.hatched)} chicks</b> hatched from your batches 🐣</div>`:''}`);
+  if(st.health||st.births) out.push(`<div class="wr-k">Looking after the animals</div>
+    ${st.health?`<div class="wr-big">${_wrapN(st.health)}</div><div class="wr-mid">vaccinations & treatments 💉</div>`:''}
+    ${st.births?`<div class="wr-s">and you recorded <b>${_wrapN(st.births)}</b> new animals born.</div>`:''}`);
+  if(!st.worker&&st.sales) out.push(`<div class="wr-k">You sold</div><div class="wr-big">${_wrapM(st.salesAmt)}</div><div class="wr-mid">across ${_wrapN(st.sales)} sales 💰</div>`);
+  if(st.month) out.push(`<div class="wr-k">Your habits</div><div class="wr-mid">${st.month} was your busiest month</div>
+    <div class="wr-s">${_wrapN(st.monthN)} entries. You liked ${st.weekday} most.</div>
+    ${st.early?`<div class="wr-s">🌅 Earliest entry: <b>${st.early}</b>${st.late?` · 🌙 latest: <b>${st.late}</b>`:''}</div>`:''}`);
+  if(st.rank&&st.team>1) out.push(`<div class="wr-k">On the team</div><div class="wr-big">#${st.rank}</div><div class="wr-mid">of ${st.team} people</div>
+    <div class="wr-s">${st.rank===1?'Nobody put more into the app than you this year. 🏆':st.rank<=3?'One of the busiest on the farm. 🙌':'Every entry counts — thank you.'}</div>`);
+  const tiles=[[st.total,'entries'],[st.days,'days active'],st.eggs?[st.eggs,'eggs recorded']:null,st.setEggs?[st.setEggs,'eggs set']:null,
+    st.health?[st.health,'treatments']:null,!st.worker&&st.sales?[_wrapM(st.salesAmt),'in sales']:null,st.rank&&st.team>1?['#'+st.rank,'on the team']:null].filter(Boolean).slice(0,6);
+  out.push(`<div class="wr-k">${pEsc(s.name)} · ${y} Wrapped</div><div class="wr-mid">Ndatenda — thank you for ${y}! 🌿</div>
+    <div class="wr-grid">${tiles.map(([v,l])=>`<div><b>${typeof v==='number'?_wrapN(v):pEsc(v)}</b>${l}</div>`).join('')}</div>
+    <div class="wr-s" style="font-size:12px;opacity:.75;margin-top:14px">${y<+todayS().slice(0,4)?'Kept in your archive under 🎁 My Wrapped.':`Replay it from the menu (🎁 My Wrapped) until 31 December — then it goes to your archive.`}</div>`);
+  return out;
+}
+let _wrap=null;
+function playWrapped(s){
+  const v=document.getElementById('wrapView'); if(!v) return;
+  closeWrapped();
+  _wrap={slides:wrapSlides(s),i:0,t:null,year:s.year};
+  v.style.display='block';
+  v.onclick=e=>{ if(e.target.closest('.wr-x')) return; (e.clientX<window.innerWidth/3?_wrapGo(-1):_wrapGo(1)); };
+  document.addEventListener('keydown',_wrapKeys);
+  _wrapShow();
+}
+function _wrapKeys(e){ if(!_wrap) return; if(e.key==='Escape') closeWrapped(); else if(e.key==='ArrowRight') _wrapGo(1); else if(e.key==='ArrowLeft') _wrapGo(-1); }
+function _wrapGo(d){ if(!_wrap) return; const n=_wrap.i+d; if(n<0) return; if(n>=_wrap.slides.length){ closeWrapped(); return; } _wrap.i=n; _wrapShow(); }
+function _wrapShow(){
+  const v=document.getElementById('wrapView'), w=_wrap, last=w.i===w.slides.length-1, ms=7000;
+  clearTimeout(w.t);
+  v.style.background=WRAP_BG[w.i%WRAP_BG.length];
+  v.style.setProperty('--wr-ms',ms+'ms');
+  v.innerHTML=`<div class="wr-bars">${w.slides.map((_,i)=>`<div class="wr-bar ${i<w.i?'done':i===w.i?(last?'done':'on'):''}"><i></i></div>`).join('')}</div>
+    <div class="wr-top">🎁 ${w.year} Wrapped</div><button class="wr-x" onclick="closeWrapped()" aria-label="Close">×</button>
+    <div class="wr-slide">${w.slides[w.i]}</div>${last?'<div class="wr-hint">Tap to close</div>':''}`;
+  if(!last) w.t=setTimeout(()=>_wrapGo(1),ms);
+}
+function closeWrapped(){
+  if(_wrap) clearTimeout(_wrap.t); _wrap=null;
+  document.removeEventListener('keydown',_wrapKeys);
+  const v=document.getElementById('wrapView'); if(v){ v.style.display='none'; v.innerHTML=''; }
+}
+
+// ── 🎁 My Wrapped (menu): this year's to replay, and the archive ──
+function openWrappedList(){
+  try{ closeUserMenu(); }catch(e){}
+  if(!_currentUser||_currentUser.is_demo){ toast('Wrapped is for signed-in farm users'); return; }
+  const un=_currentUser.username, cy=+todayS().slice(0,4), years=_wrapYears(un);
+  const card=(y,s,current)=>{ const st=s.stats||{};
+    return `<div class="icard" style="display:flex;align-items:center;gap:10px;${current?'border-color:var(--g)':''}">
+      <div style="font-size:28px">🎁</div><div style="flex:1"><div style="font-weight:700">${y} Wrapped</div>
+      <div class="rm">${_wrapN(st.total)} entries · ${_wrapN(st.days)} days active${current?' · replay until 31 Dec':''}</div></div>
+      <button class="btn ${current?'bp':'bs'} bsm" onclick="cm('mWrapped');playWrapped(wrapSnap(${y},_currentUser.username))">▶ Play</button></div>`; };
+  const cur=wrapSnap(cy,un);
+  let h='<div class="stitle sm">This year</div>';
+  if(cur) h+=card(cy,cur,true);
+  else if(_wrapOpen(cy)) h+=`<div class="icard"><div class="rm" style="margin-bottom:6px">Your ${cy} Wrapped hasn't been made yet.</div><button class="btn bp bsm" onclick="makeWrappedNow()">✨ Make my ${cy} Wrapped</button></div>`;
+  else h+=`<div class="info-box">Your ${cy} Wrapped arrives on <b>1 December</b>. It will play the next time you log in after that.</div>`;
+  const past=years.filter(y=>y<cy);
+  h+='<div class="stitle sm" style="margin-top:12px">Archive</div>'+(past.length?past.map(y=>card(y,wrapSnap(y,un),false)).join(''):'<div class="empty"><p>Past years will be kept here.</p></div>');
+  document.getElementById('wrapped-list').innerHTML=h;
+  om('mWrapped');
+}
+async function makeWrappedNow(){
+  const cy=+todayS().slice(0,4), s=makeWrapped(_currentUser,cy);
+  if(!s){ toast(`No entries from you in ${cy} yet`); return; }
+  s.seen_at=nowISO(); localStorage.setItem('mf_wrap_seen_'+_wrapKey(cy,s.username),'1');
+  await _saveWrap(s); cm('mWrapped'); playWrapped(s);
 }
 
 // ── Clocks: Buhera · [User Local] · Madison ──────────────────────────────
@@ -10489,6 +10720,8 @@ function onLoginSuccess(user){
     startPresenceHeartbeat();
     // Show personalised greeting (once per time-frame per day)
     setTimeout(()=>showLoginGreeting(user), 600);
+    // Yearly Wrapped plays once, after the data has loaded (from 1 December)
+    setTimeout(()=>maybeShowWrapped(user).catch(e=>console.warn('[Wrapped]',e)), 1500);
     // Hide loading overlay explicitly
     const lo=document.getElementById('lo');
     if(lo) lo.style.display='none';

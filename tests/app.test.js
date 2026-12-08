@@ -387,3 +387,48 @@ test('feed pause: the store stays frozen on paused days and comes back when resu
   assert.equal(s.paused, false);
   assert.equal(Math.round(s.daysLeft), 43);
 });
+
+// ─────────────────────────── Yearly Wrapped ───────────────────────────
+test('wrapped: counts only my entries this year — eggs, days, streak, share of farm eggs, team place', () => {
+  const rec = (date, by, extra, hh = '07') => ({ id: id(), date, created_at: at(date, hh), created_by: by, ...extra });
+  setData({
+    eggs: [rec('2026-03-02', 'tendai', { count: 300 }), rec('2026-03-03', 'tendai', { count: 300 }), rec('2026-03-04', 'tendai', { count: 300 }),
+      rec('2026-03-10', 'rudo', { count: 100 }), rec('2025-12-30', 'tendai', { count: 999 })],          // last year: ignored
+    vaccinations: [rec('2026-06-01', 'tendai', {})],
+    incubator: [rec('2026-05-01', 'tendai', { egg_count: 120, hatched: 90 })],
+    sales: [rec('2026-04-01', 'tendai', { amount: 50, item: 'table_eggs', qty: 30 })],
+  });
+  const s = call(`wrappedStats('tendai', 2026, '2026-11-26', false)`);
+  assert.equal(s.total, 6);
+  assert.equal(s.eggs, 900);
+  assert.equal(s.farmEggs, 1000);
+  assert.equal(s.eggShare, 90);
+  assert.equal(s.streak, 3);                 // 2, 3 and 4 March
+  assert.equal(s.days, 6);
+  assert.equal(s.month, 'March');
+  assert.equal(s.setEggs, 120); assert.equal(s.hatched, 90);
+  assert.equal(s.health, 1);
+  assert.equal(s.sales, 1); assert.equal(s.salesAmt, 50);
+  assert.equal(s.rank, 1); assert.equal(s.team, 2);
+  assert.equal(s.cats[0].l, 'Egg collections');
+  // a worker's Wrapped has no money in it
+  const w = call(`wrappedStats('tendai', 2026, '2026-11-26', true)`);
+  assert.equal(w.sales, undefined); assert.equal(w.salesAmt, undefined);
+  // nobody's entries → nothing to wrap
+  assert.equal(call(`wrappedStats('nobody', 2026, '2026-11-26', false)`).total, 0);
+});
+
+test('wrapped: opens on 1 December, earlier years stay open as the archive', () => {
+  // TODAY in these tests is 26 November 2026
+  assert.equal(call('_wrapOpen(2026)'), false);
+  assert.equal(call('_wrapOpen(2025)'), true);
+  setData({ farm_settings: [
+    { id: 'wrapped:2025:tendai', value: JSON.stringify({ year: 2025, username: 'tendai', name: 'Tendai M', stats: { total: 5, days: 2 } }) },
+    { id: 'wrapped:2024:tendai', value: JSON.stringify({ year: 2024, username: 'tendai', stats: { total: 1 } }) },
+    { id: 'wrapped:2025:rudo', value: '{}' }] });
+  assert.deepEqual(call(`_wrapYears('tendai')`), [2025, 2024]);
+  assert.equal(call(`wrapSnap(2025,'tendai').name`), 'Tendai M');
+  const slides = call(`wrapSlides(wrapSnap(2025,'tendai'))`);
+  assert.match(slides[0], /Tendai, this was your 2025/);
+  assert.match(slides[slides.length - 1], /archive/);
+});
