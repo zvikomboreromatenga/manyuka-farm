@@ -363,3 +363,27 @@ test('feed critically low (2 days or less, assigned to an active feeding group):
   assert.match(banner, /runs out in <b>2 days/);
   assert.equal((banner.match(/Feed critically low/g) || []).length, 1);   // unassigned feeds left out
 });
+
+test('feed pause: the store stays frozen on paused days and comes back when resumed', () => {
+  const base = {
+    layer_count: [{ id: id(), date: '2026-10-01', created_at: at('2026-10-01'), count: 100 }],
+    feed_groups: [{ id: 'g1', target: 'layer', feed_product: 'layers_mash', grams: 100, date: '2026-09-01' }],   // 10 kg a day
+    feed_counts: [{ id: id(), date: ago(10), created_at: at(ago(10)), feed_product: 'layers_mash', kg: 500 }],
+  };
+  setData(base);
+  assert.equal(Math.round(call("feedStock('layers_mash').kg")), 400);            // 10 days eaten
+  // paused 4 days ago and still paused: 5 days frozen (incl. today), 5 eaten, no countdown
+  setData({ ...base, farm_settings: [{ id: 'feed_pauses', value: JSON.stringify({ layers_mash: [{ from: ago(4), to: null }] }) }] });
+  let s = call("feedStock('layers_mash')");
+  assert.equal(Math.round(s.kg), 450);
+  assert.equal(s.paused, true);
+  assert.equal(s.daysLeft, null);
+  assert.equal(call("feedIsLow(feedStock('layers_mash'))"), false);
+  assert.equal(Math.round(call(`_feedStockAt('layers_mash','${TODAY}')`)), 450);   // history agrees
+  // paused for days 4..2 ago, then resumed: 7 days eaten, counting down again
+  setData({ ...base, farm_settings: [{ id: 'feed_pauses', value: JSON.stringify({ layers_mash: [{ from: ago(4), to: ago(2) }] }) }] });
+  s = call("feedStock('layers_mash')");
+  assert.equal(Math.round(s.kg), 430);
+  assert.equal(s.paused, false);
+  assert.equal(Math.round(s.daysLeft), 43);
+});

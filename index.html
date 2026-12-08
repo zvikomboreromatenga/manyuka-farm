@@ -13555,6 +13555,36 @@ function feedUseOn(date){
     return out;
   });
 }
+// Paused feeds: the store is frozen (no daily eating taken off) between from and to (to empty = still paused).
+// Saved in farm_settings 'feed_pauses' as {product:[{from,to}]} so every phone sees the same.
+function feedPauses(p){ const all=getSetting('feed_pauses',{})||{}; return Array.isArray(all[p])?all[p]:[]; }
+function feedPausedOn(p,day){ return feedPauses(p).some(x=>x.from&&day>=x.from&&(!x.to||day<=x.to)); }
+function feedIsPaused(p){ return feedPauses(p).some(x=>!x.to); }
+function _feedPausedFrom(p){ const x=feedPauses(p).find(x=>!x.to); return x?x.from:null; }
+async function _saveFeedPauses(p,list){
+  const all=Object.assign({},getSetting('feed_pauses',{})||{}); all[p]=list;
+  await upsert('farm_settings',{id:'feed_pauses',value:JSON.stringify(all),created_at:nowISO()});
+}
+async function pauseFeed(p){
+  if(feedIsPaused(p)) return;
+  if(!await uiConfirm(`Pause ${feedLabel(p)}? The amount in store will stay the same and won't go down each day until you press Resume.`)) return;
+  await _saveFeedPauses(p,[...feedPauses(p),{from:todayS(),to:null}]);
+  toast(`${feedLabel(p)} paused — stock frozen`);
+}
+async function resumeFeed(p){
+  if(!feedIsPaused(p)) return;
+  const td=todayS();
+  // resuming the same day it was paused leaves an empty period, so nothing is frozen
+  const list=feedPauses(p).map(x=>x.to?x:Object.assign({},x,{to:addDays(td,-1)})).filter(x=>x.to>=x.from);
+  await _saveFeedPauses(p,list);
+  toast(`${feedLabel(p)} resumed — counting down again`);
+}
+function openFeedCountFor(p){
+  openFeedCount();
+  const sel=document.getElementById('fc2-feed'); sel.value=p;
+  const s=feedStock(p); if(s&&!s.unknown){ document.getElementById('fc2-bagkg').value=s.bagKg||50; }
+  updFeedCount();
+}
 function feedStock(p){ return _getCached('feedstock:'+p,()=>_feedStockRaw(p)); }
 function _feedStockRaw(p){
   const td=todayS();
@@ -13568,15 +13598,16 @@ function _feedStockRaw(p){
   if(!from&&!daily) return null;
   if(!from) return {p,unknown:true,kg:0,bags:0,bagKg:50,daily,daysLeft:null,runOut:null,anchor:null,costKg:null,hasAnchor:false};
   let used=0;
-  if(from){ for(let d=addDays(from,1);d<=td;d=addDays(d,1)) used+=(feedUseOn(d)[p]||0); }
+  if(from){ for(let d=addDays(from,1);d<=td;d=addDays(d,1)) if(!feedPausedOn(p,d)) used+=(feedUseOn(d)[p]||0); }
   const base=anchor?pNum(anchor.kg):0;
   const kg=Math.max(0,base+bought-used);
   const lastBuy=buys.sort((a,b)=>pTime(b)-pTime(a))[0];
   const bagKg=lastBuy?(pNum(lastBuy.feed_bag_kg)||50):50;
   const recent=buys.filter(e=>gd(e)>=addDays(td,-180)),rk=recent.reduce((s,e)=>s+pNum(e.feed_bags)*(pNum(e.feed_bag_kg)||50),0);
   const costKg=rk?pSum(recent,'amount')/rk:null;
-  const daysLeft=daily>0?kg/daily:null;
-  return {p,kg,bags:kg/bagKg,bagKg,daily,daysLeft,runOut:daysLeft!=null?addDays(td,Math.floor(daysLeft)):null,anchor,costKg,hasAnchor:!!anchor};
+  const paused=feedIsPaused(p);
+  const daysLeft=!paused&&daily>0?kg/daily:null;   // paused feed never counts down, so never runs out
+  return {p,kg,bags:kg/bagKg,bagKg,daily,daysLeft,runOut:daysLeft!=null?addDays(td,Math.floor(daysLeft)):null,anchor,costKg,hasAnchor:!!anchor,paused,pausedFrom:paused?_feedPausedFrom(p):null};
 }
 function allFeedStocks(){ return feedProducts().map(feedStock).filter(Boolean).sort((a,b)=>(a.daysLeft==null?1e9:a.daysLeft)-(b.daysLeft==null?1e9:b.daysLeft)); }
 function rFeed(){
@@ -13612,7 +13643,12 @@ function rFeed(){
       <div class="rm">${Math.round(s.kg)} kg · uses ${Math.round(s.daily*10)/10} kg/day${s.costKg?' · '+fm(s.costKg)+'/kg':''}</div>
       ${s.hasAnchor?`<div style="font-size:10px;color:var(--mt)">Last counted ${fd(gd(s.anchor))}</div>`:'<div style="font-size:10px;color:var(--a)">Not counted yet — do a stock count for an accurate figure</div>'}</div>
       <div style="text-align:right"><div style="font-size:22px;font-weight:700;font-family:var(--fh);color:${low?'var(--c)':'var(--g)'}">${Math.round(s.bags*10)/10}</div><div style="font-size:10px;color:var(--mt)">bags (${s.bagKg} kg)</div></div></div>
-      ${s.daysLeft!=null?`<div style="margin-top:5px;font-size:12px;font-weight:700;color:${low?'var(--c)':s.daysLeft<=10?'var(--a)':'var(--g)'}">${low?'⚠️ ':''}${Math.floor(s.daysLeft)} days left · runs out ~${fd(s.runOut)}</div>`:'<div style="margin-top:5px;font-size:11px;color:var(--mt)">Not used by any feeding group</div>'}
+      ${s.paused?`<div style="margin-top:5px;font-size:12px;font-weight:700;color:var(--a)">⏸️ Paused since ${fd(s.pausedFrom)} — stock frozen, not going down</div>`
+        :s.daysLeft!=null?`<div style="margin-top:5px;font-size:12px;font-weight:700;color:${low?'var(--c)':s.daysLeft<=10?'var(--a)':'var(--g)'}">${low?'⚠️ ':''}${Math.floor(s.daysLeft)} days left · runs out ~${fd(s.runOut)}</div>`:'<div style="margin-top:5px;font-size:11px;color:var(--mt)">Not used by any feeding group</div>'}
+      <div style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap">
+        <button class="btn bt bsm" onclick="openFeedCountFor('${pEsc(s.p)}')">📦 Update count</button>
+        ${s.paused?`<button class="btn bp bsm" onclick="resumeFeed('${pEsc(s.p)}')">▶️ Resume</button>`:`<button class="btn bs bsm" onclick="pauseFeed('${pEsc(s.p)}')">⏸️ Pause</button>`}
+      </div>
       ${low?`<div style="margin-top:6px">${askBtn(`${feedLabel(s.p)} will run out in about ${Math.floor(s.daysLeft)} days (${Math.round(s.bags*10)/10} bags left, using ${Math.round(s.daily*10)/10} kg a day). How can I stretch it safely until I can buy more, and what can I substitute?`,'Ask how to stretch it')}</div>`:''}
     </div>`;}).join('')}</div>
   <div class="stitle sm">🍽️ Feeding Groups</div>
@@ -15116,7 +15152,9 @@ function _feedStockAt(p,day){
   if(!start) return 0;
   const bought=buys.filter(e=>gd(e)<=day&&(anchor?(gd(e)>gd(anchor)||(gd(e)===gd(anchor)&&pTime(e)>pTime(anchor))):true)).reduce((s,e)=>s+_buyKg(e),0);
   const estFrom=anchor?addDays(start,1):start;
-  const used=estFrom<=day?(_feedEstimate(estFrom,day).byP[p]||0):0;
+  let used=0;
+  if(estFrom<=day){ const est=_feedEstimate(estFrom,day); used=est.byP[p]||0;
+    if(feedPauses(p).length) Object.keys(est.daily).forEach(d=>{ if(feedPausedOn(p,d)) used-=(est.daily[d][p]||0); }); }   // paused days: store frozen
   return Math.max(0,(anchor?pNum(anchor.kg):0)+bought-used);
 }
 function _feedPriceKg(p,from,to){
@@ -15487,7 +15525,7 @@ function buildFarmContext(){
     // ── Feed ──
     const fs=allFeedStocks();
     if(fs.length||activeFeedGroups().length){ sec('Feed');
-      fs.forEach(s=>L.push(`- ${feedLabel(s.p)}: `+(s.unknown?`stock not counted yet, uses ${Math.round(s.daily*10)/10} kg/day`:`${Math.round(s.kg)} kg (${Math.round(s.bags*10)/10} bags) in store, uses ${Math.round(s.daily*10)/10} kg/day, ${s.daysLeft!=null?Math.floor(s.daysLeft)+' days left':'not in use'}${s.costKg?`, $${s.costKg.toFixed(2)}/kg`:''}`)+'.'));
+      fs.forEach(s=>L.push(`- ${feedLabel(s.p)}: `+(s.unknown?`stock not counted yet, uses ${Math.round(s.daily*10)/10} kg/day`:`${Math.round(s.kg)} kg (${Math.round(s.bags*10)/10} bags) in store, uses ${Math.round(s.daily*10)/10} kg/day, ${s.paused?'paused (stock frozen)':s.daysLeft!=null?Math.floor(s.daysLeft)+' days left':'not in use'}${s.costKg?`, $${s.costKg.toFixed(2)}/kg`:''}`)+'.'));
       activeFeedGroups().forEach(g=>L.push(`- Feeding: ${feedTargetLabel(g).replace(/^\S+ /,'')} → ${g.target==='chicks'?`${feedLabel(g.feed_product)} to week ${g.switch_week||6} then ${feedLabel(g.feed_product2||g.feed_product)}, by age`:`${feedLabel(g.feed_product)} ${pNum(g.grams)} g per animal per day`}.`));
     }
     // ── Livestock ──
